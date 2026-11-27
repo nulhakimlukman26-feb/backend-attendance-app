@@ -1,6 +1,6 @@
 const { PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = (() => {
-  try { return require('@aws-sdk/s3-presigner'); } catch { return {}; }
+  try { return require('@aws-sdk/s3-request-presigner'); } catch { return {}; }
 })();
 const { getR2Client } = require('../config/r2');
 
@@ -21,12 +21,26 @@ async function uploadToR2(buffer, key, contentType = 'application/vnd.openxmlfor
   return `r2://${bucket}/${key}`;
 }
 
-async function getSignedR2Url(key, expiresIn = 3600) {
+async function getSignedR2Url(key, expiresIn = 600, response = {}) {
   const r2 = getR2Client();
   if (!r2 || !getSignedUrl) return null;
   const bucket = process.env.R2_BUCKET;
-  const command = new GetObjectCommand({ Bucket: bucket, Key: key });
+  const command = new GetObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    ...(response.contentType ? { ResponseContentType: response.contentType } : {}),
+    ...(response.contentDisposition ? { ResponseContentDisposition: response.contentDisposition } : {}),
+    ...(response.cacheControl ? { ResponseCacheControl: response.cacheControl } : {}),
+  });
   return getSignedUrl(r2, command, { expiresIn });
 }
 
-module.exports = { uploadToR2, getSignedR2Url };
+async function deleteFromR2(key) {
+  const r2 = getR2Client();
+  if (!r2 || !process.env.R2_BUCKET) return false;
+  const { DeleteObjectCommand } = require('@aws-sdk/client-s3');
+  await r2.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET, Key: key }));
+  return true;
+}
+
+module.exports = { uploadToR2, getSignedR2Url, deleteFromR2 };

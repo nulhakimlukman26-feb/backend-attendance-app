@@ -8,13 +8,17 @@ function errorHandler(err, req, res, _next) {
   console.error('[error]', err.message, rootMsg ? `| caused by: ${rootMsg}` : '', err.stack?.split('\n').slice(0, 4).join(' | ') || '');
 
   if (err.code === 'LIMIT_FILE_SIZE' || err.message?.includes('File too large')) {
-    return res.status(413).json({ ok: false, error: { code: 'FILE_TOO_LARGE', message: 'File melebihi batas 10MB' } });
+    const isDocumentUpload = String(req.originalUrl || '').startsWith('/api/v1/documents');
+    return res.status(413).json({ ok: false, error: { code: 'FILE_TOO_LARGE', message: `File melebihi batas ${isDocumentUpload ? '25MB' : '10MB'}` } });
   }
   if (err.message === 'Hanya file .xlsx yang diterima') {
     return res.status(400).json({ ok: false, error: { code: 'INVALID_FILE_TYPE', message: err.message } });
   }
   if (err.message === 'Hanya foto JPG/PNG/WEBP yang diterima') {
     return res.status(400).json({ ok: false, error: { code: 'INVALID_PHOTO_TYPE', message: err.message } });
+  }
+  if (err.message?.startsWith('Format file belum didukung.')) {
+    return res.status(400).json({ ok: false, error: { code: 'INVALID_FILE_TYPE', message: err.message } });
   }
   // Multer errors
   if (err instanceof require('multer').MulterError) {
