@@ -807,11 +807,11 @@ const swaggerDefinition = {
         responses: { 200: { description: 'Deleted' } },
       },
     },
-    // ── Photo attendance (selfie + GPS, auto-approved) ────
+    // ── Photo attendance (selfie verification + GPS) ────
     '/attendance/photo-checkin': {
       post: {
-        tags: ['PhotoAttendance'], summary: 'Submit selfie + GPS check-in/out (auto-approved, no admin verification)',
-        description: 'Multipart `photo` (JPG/PNG/WEBP ≤5MB) + `latitude*`, `longitude*`, `type` (CHECK_IN|CHECK_OUT, default CHECK_IN), `date` (YYYY-MM-DD, default today Asia/Jakarta), `employeeId` (ADMIN/HR only, STAFF forced to self), `note`, `companyId`. The submission is recorded as APPROVED and written to attendance_records immediately (no approval step). Geofence evaluated from Settings (radius/strict/office coords): outside + strict → 422 OUT_OF_GEOFENCE. Rate limit 30/hour.',
+        tags: ['PhotoAttendance'], summary: 'Verify and record a selfie check-in or check-out with GPS',
+        description: 'Both CHECK_IN and CHECK_OUT require a selfie with exactly one face matching the saved employee profile photo. A match records APPROVED and updates attendance_records. ADMIN and HR can select an employee. Other accounts can only submit for their linked employee. Strict geofence settings apply. Rate limit 30/hour.',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -820,7 +820,7 @@ const swaggerDefinition = {
               schema: {
                 type: 'object', required: ['photo', 'latitude', 'longitude'],
                 properties: {
-                  photo: { type: 'string', format: 'binary' },
+                  photo: { type: 'string', format: 'binary', description: 'JPG, PNG or WebP selfie up to 5 MB' },
                   latitude: { type: 'number', example: -6.1754 },
                   longitude: { type: 'number', example: 106.8272 },
                   type: { type: 'string', enum: ['CHECK_IN', 'CHECK_OUT'] },
@@ -834,10 +834,11 @@ const swaggerDefinition = {
         responses: {
           201: { description: 'Created → { checkin (APPROVED, langsung tercatat di attendance_records), integrated, created { period, record }, geofence { distanceMeters, insideGeofence, radiusMeters }, warnings }' },
           400: { description: 'PHOTO_REQUIRED / INVALID_PHOTO / VALIDATION_ERROR' },
-          403: { description: 'ACCOUNT_NOT_LINKED / FORBIDDEN (STAFF other employee)' },
-          409: { description: 'DUPLICATE_PENDING (legacy row masih menunggu) / ALREADY_CHECKED_IN (sudah tercatat — hanya REJECTED yang boleh diajukan ulang)' },
-          422: { description: 'OUT_OF_GEOFENCE (strict mode)' },
+          403: { description: 'ACCOUNT_NOT_LINKED / FORBIDDEN' },
+          409: { description: 'DUPLICATE_PENDING / ALREADY_CHECKED_IN / PROFILE_CHANGED (retry with the updated profile)' },
+          422: { description: 'OUT_OF_GEOFENCE / PROFILE_PHOTO_REQUIRED / INVALID_PROFILE / INVALID_PHOTO / FACE_NOT_FOUND / MULTIPLE_FACES / FACE_MISMATCH' },
           429: { description: 'RATE_LIMIT (30/hour)' },
+          503: { description: 'FACE_VERIFICATION_UNAVAILABLE. Retry the submission shortly.' },
         },
       },
     },

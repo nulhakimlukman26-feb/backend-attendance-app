@@ -13,3 +13,4 @@ uploads
 dist
 .vscode
 .idea
+face-verification/.runtime

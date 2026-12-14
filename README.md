@@ -8,6 +8,7 @@ Express + MySQL2 + Sequelize + bcrypt + multer + Cloudflare R2
 
 ```bash
 npm install
+npm run setup:face-verification  # requires Python 3 with venv
 cp .env.example .env   # edit DB_HOST/DB_PASS/JWT_SECRET
 # Create DB
 npx sequelize-cli db:create
@@ -45,6 +46,7 @@ All responses: `{ ok:true, data }` or `{ ok:false, error:{code,message,details} 
 | Companies | `/api/v1/companies` |
 | Employees | `/api/v1/employees` (+ `POST /import` xlsx) |
 | Attendance | `/api/v1/attendance` (`POST /upload` multer memory→xlsx parse→MySQL bulk + R2) |
+| Photo attendance | `POST /api/v1/attendance/photo-checkin` (profile face match + GPS for check-in and check-out) |
 | Cards | `/api/v1/cards` |
 | Settings | `/api/v1/settings` |
 | Departments/Contracts | `/api/v1/departments`, `/api/v1/contract-types` |
@@ -62,6 +64,10 @@ All responses: `{ ok:true, data }` or `{ ok:false, error:{code,message,details} 
 
 Company scoping: every table has `company_id`; query with `?companyId=` or header `x-company-id` or JWT `companyId`.
 
+## Photo Attendance
+
+Both check-in and check-out compare the selfie with the profile photo saved in Data Karyawan. HR or an admin can upload a clear JPG, PNG, or WebP showing the employee's face. The backend compares the two images in memory with [OpenCV YuNet and SFace](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html) before recording attendance. The Docker image includes the local verifier and its models.
+
 ## Upload Flow (§9)
 
 ```
@@ -75,20 +81,15 @@ Client → POST /attendance/upload (multipart file=.xlsx)
 
 ```bash
 npm ci --omit=dev
+npm run setup:face-verification
 npx sequelize-cli db:migrate
 npx sequelize-cli db:seed:all
 node src/index.js
 ```
 
-Docker:
-```dockerfile
-FROM node:22-bookworm-slim
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci --omit=dev
-COPY . .
-EXPOSE 3000
-CMD ["node","src/index.js"]
+Run the included Dockerfile to build the backend with face verification.
+```bash
+docker build -t attendance-backend .
 ```
 
 Frontend `.env`: `VITE_API_BASE_URL=http://localhost:3000/api/v1` + `vite.config.js` proxy `/api` → `http://localhost:3000`.

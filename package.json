@@ -5,6 +5,7 @@
   "main": "src/index.js",
   "type": "commonjs",
   "scripts": {
+    "setup:face-verification": "python3 face-verification/setup.py",
     "dev": "nodemon src/index.js",
     "start": "node src/index.js",
     "migrate": "npx sequelize-cli db:migrate",

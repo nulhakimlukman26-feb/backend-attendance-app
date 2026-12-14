@@ -15,8 +15,7 @@ const checkinLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Employee submits selfie + GPS (any authenticated role; STAFF locked to own employee).
-// Auto-approved: recorded and integrated into attendance_records immediately.
+// Verify the selfie against the employee profile before recording selfie + GPS.
 router.post('/photo-checkin', authenticate, checkinLimiter, photoUpload.single('photo'), ctrl.checkin);
 // Photo attendance list (STAFF sees own only).
 router.get('/photo-checkins', authenticate, ctrl.list);

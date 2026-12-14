@@ -1,14 +1,25 @@
 const { z } = require('zod');
+const { randomUUID } = require('node:crypto');
 const { Op } = require('sequelize');
 const db = require('../../models');
-const { uploadToR2, getSignedR2Url } = require('../../utils/r2Upload');
+const { uploadToR2, getSignedR2Url, deleteFromR2 } = require('../../utils/r2Upload');
 const { parsePagination, paginationMeta } = require('../../utils/pagination');
 const { haversineMeters, isValidLatitude, isValidLongitude, parseCoord } = require('../../utils/geo');
+const faceVerification = require('../../utils/attendanceFaceVerification');
 
 const TYPES = ['CHECK_IN', 'CHECK_OUT'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const DATE_RANGE_MESSAGE = 'Tanggal mulai harus sama dengan atau sebelum tanggal akhir';
+const FACE_ERRORS = {
+  PROFILE_PHOTO_REQUIRED: 'Foto profil karyawan belum tersedia. Hubungi HR atau admin untuk mengunggah foto profil.',
+  INVALID_PROFILE: 'Foto profil tidak dapat digunakan untuk verifikasi wajah. Minta HR atau admin menggantinya dengan foto wajah Anda sendiri yang jelas.',
+  INVALID_PHOTO: 'Foto selfie tidak dapat dibaca. Ambil ulang foto Anda.',
+  FACE_NOT_FOUND: 'Wajah tidak terdeteksi pada selfie. Ambil ulang foto dengan wajah menghadap kamera dan pencahayaan yang cukup.',
+  MULTIPLE_FACES: 'Lebih dari satu wajah terdeteksi. Ambil ulang foto dengan hanya wajah Anda dalam bingkai.',
+  FACE_MISMATCH: 'Wajah pada selfie tidak cocok dengan foto profil karyawan. Ambil ulang foto atau hubungi HR jika foto profil perlu diperbarui.',
+  FACE_VERIFICATION_UNAVAILABLE: 'Verifikasi wajah sedang tidak tersedia. Coba kirim absensi lagi dalam beberapa saat.',
+};
 
 function isCalendarDate(value) {
   if (typeof value !== 'string' || !DATE_RE.test(value)) return false;
@@ -237,9 +248,9 @@ function photoExt(mimetype) {
   return 'jpg';
 }
 
-// STAFF may only act on their own linked employee. Returns employeeId or sends error.
-async function resolveSubmitEmployee(req, res, companyId) {
-  if (req.user.role !== 'STAFF') {
+// ADMIN and HR may select an employee. Other accounts use their linked employee.
+async function resolveSubmitEmployee(req, res) {
+  if (['ADMIN', 'HR'].includes(req.user.role)) {
     if (req.body.employeeId) return String(req.body.employeeId);
     const me = await db.User.findByPk(req.user.sub, { attributes: ['employeeId'] });
     if (me && me.employeeId) return me.employeeId;
@@ -257,6 +268,17 @@ async function resolveSubmitEmployee(req, res, companyId) {
     return null;
   }
   return linked;
+}
+
+function duplicateResponse(res, existing, type, date) {
+  const pending = existing.status === 'PENDING';
+  return res.status(409).json({
+    ok: false,
+    error: {
+      code: pending ? 'DUPLICATE_PENDING' : 'ALREADY_CHECKED_IN',
+      message: pending ? `Sudah ada ${type} PENDING pada ${date}` : `Sudah ada ${type} yang tercatat pada ${date}`,
+    },
+  });
 }
 
 exports.checkin = async (req, res, next) => {
@@ -281,7 +303,7 @@ exports.checkin = async (req, res, next) => {
     const companyId = resolveCompanyId(req);
     if (!companyId) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'companyId wajib' } });
 
-    const employeeId = await resolveSubmitEmployee(req, res, companyId);
+    const employeeId = await resolveSubmitEmployee(req, res);
     if (!employeeId) return; // response already sent
 
     const employee = await db.Employee.findByPk(employeeId);
@@ -292,15 +314,9 @@ exports.checkin = async (req, res, next) => {
 
     // Duplicate rule: same employee + date + type may only be resubmitted
     // when all previous submissions were REJECTED. PENDING or APPROVED blocks.
-    const existing = await db.PhotoAttendance.findOne({
-      where: { companyId, employeeId, date, type, status: { [Op.in]: ['PENDING', 'APPROVED'] } },
-    });
-    if (existing) {
-      if (existing.status === 'PENDING') {
-        return res.status(409).json({ ok: false, error: { code: 'DUPLICATE_PENDING', message: `Sudah ada ${type} PENDING pada ${date}` } });
-      }
-      return res.status(409).json({ ok: false, error: { code: 'ALREADY_CHECKED_IN', message: `Sudah ada ${type} yang tercatat pada ${date}` } });
-    }
+    const where = { companyId, employeeId, date, type, status: { [Op.in]: ['PENDING', 'APPROVED'] } };
+    const existing = await db.PhotoAttendance.findOne({ where });
+    if (existing) return duplicateResponse(res, existing, type, date);
 
     // Geofence evaluation against company settings (before storing anything).
     const setting = await db.AppSetting.findOne({ where: { companyId } });
@@ -329,40 +345,62 @@ exports.checkin = async (req, res, next) => {
       warnings.push('Lokasi kantor belum dikonfigurasi di Settings — geofence dilewati');
     }
 
-    const key = `attendance-photos/${companyId}/${date}/${employeeId}-${type}-${Date.now()}.${photoExt(req.file.mimetype)}`;
-    const photoUrl = await uploadToR2(req.file.buffer, key, req.file.mimetype, { privateReference: true });
-    if (!photoUrl) warnings.push('R2 belum dikonfigurasi — foto tidak tersimpan permanen');
+    const time = jakartaTime();
+    const faceResult = await faceVerification.verifyAttendanceFace(employee.photo, req.file.buffer);
+    if (faceResult !== 'MATCH') {
+      const status = faceResult === 'FACE_VERIFICATION_UNAVAILABLE' ? 503 : 422;
+      return res.status(status).json({ ok: false, error: { code: faceResult, message: FACE_ERRORS[faceResult] } });
+    }
 
-    // No admin approval: the submission is recorded immediately as APPROVED and
-    // lands in attendance_records in the same transaction.
-    const t = await db.sequelize.transaction();
-    let checkin;
-    let integration;
+    const key = `attendance-photos/${companyId}/${date}/${employeeId}-${type}-${randomUUID()}.${photoExt(req.file.mimetype)}`;
+    let photoUrl;
+    let readyToCommit = false;
+    let result;
     try {
-      checkin = await db.PhotoAttendance.create({
-        companyId,
-        employeeId,
-        employeeName: employee.fullName,
-        type,
-        date,
-        time: jakartaTime(),
-        photoUrl,
-        latitude,
-        longitude,
-        distanceMeters,
-        insideGeofence,
-        status: 'APPROVED',
-        submittedBy: req.user.sub,
-        verifiedAt: new Date(),
-        verifyNote: 'Tercatat otomatis (tanpa verifikasi admin)',
-        note: req.body.note ? String(req.body.note).slice(0, 255) : null,
-      }, { transaction: t });
-      integration = await applyPhotoToAttendance(checkin, req.user.sub, t);
-      await t.commit();
+      result = await db.sequelize.transaction(async (transaction) => {
+        // Serialize submissions for this employee and confirm the profile is still current.
+        const current = await db.Employee.findByPk(employeeId, { transaction, lock: transaction.LOCK.UPDATE });
+        if (!current || current.photo !== employee.photo || current.companyId !== employee.companyId) return { profileChanged: true };
+        const duplicate = await db.PhotoAttendance.findOne({ where, transaction });
+        if (duplicate) return { duplicate };
+
+        photoUrl = await uploadToR2(req.file.buffer, key, req.file.mimetype, { privateReference: true });
+        if (!photoUrl) warnings.push('R2 belum dikonfigurasi — foto tidak tersimpan permanen');
+        const checkin = await db.PhotoAttendance.create({
+          companyId,
+          employeeId,
+          employeeName: current.fullName,
+          type,
+          date,
+          time,
+          photoUrl,
+          latitude,
+          longitude,
+          distanceMeters,
+          insideGeofence,
+          status: 'APPROVED',
+          submittedBy: req.user.sub,
+          verifiedAt: new Date(),
+          verifyNote: 'Wajah cocok dengan foto profil karyawan',
+          note: req.body.note ? String(req.body.note).slice(0, 255) : null,
+        }, { transaction });
+        const integration = await applyPhotoToAttendance(checkin, req.user.sub, transaction);
+        readyToCommit = true;
+        return { checkin, integration };
+      });
     } catch (txErr) {
-      await t.rollback();
+      if (photoUrl && !readyToCommit) {
+        await deleteFromR2(key).catch((error) => console.warn('[r2] Attendance photo cleanup failed', error.name));
+      }
       throw txErr;
     }
+    if (result.duplicate) return duplicateResponse(res, result.duplicate, type, date);
+    if (result.profileChanged) {
+      return res.status(409).json({ ok: false, error: {
+        code: 'PROFILE_CHANGED', message: 'Data profil karyawan baru saja berubah. Kirim ulang absensi untuk verifikasi.',
+      } });
+    }
+    const { checkin, integration } = result;
 
     res.status(201).json({
       ok: true,
