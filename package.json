@@ -13,7 +13,7 @@
     "seed:undo": "npx sequelize-cli db:seed:undo:all",
     "db:create": "npx sequelize-cli db:create",
     "lint": "echo \"no lint configured\"",
-    "test": "vitest run --reporter=verbose 2>&1 | head -n 100; echo \"no tests yet\""
+    "test": "vitest run"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.600.0",

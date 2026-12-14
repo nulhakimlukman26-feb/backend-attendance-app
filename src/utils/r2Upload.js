@@ -4,7 +4,7 @@ const { getSignedUrl } = (() => {
 })();
 const { getR2Client } = require('../config/r2');
 
-async function uploadToR2(buffer, key, contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
+async function uploadToR2(buffer, key, contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', { privateReference = false } = {}) {
   const r2 = getR2Client();
   if (!r2) {
     console.warn('[r2] R2 not configured, skipping upload for', key);
@@ -17,7 +17,7 @@ async function uploadToR2(buffer, key, contentType = 'application/vnd.openxmlfor
   }
   await r2.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: buffer, ContentType: contentType }));
   const publicUrl = process.env.R2_PUBLIC_URL;
-  if (publicUrl) return `${publicUrl.replace(/\/$/, '')}/${key}`;
+  if (publicUrl && !privateReference) return `${publicUrl.replace(/\/$/, '')}/${key}`;
   return `r2://${bucket}/${key}`;
 }
 

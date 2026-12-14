@@ -1,12 +1,50 @@
 const { z } = require('zod');
 const { Op } = require('sequelize');
 const db = require('../../models');
-const { uploadToR2 } = require('../../utils/r2Upload');
+const { uploadToR2, getSignedR2Url } = require('../../utils/r2Upload');
 const { parsePagination, paginationMeta } = require('../../utils/pagination');
 const { haversineMeters, isValidLatitude, isValidLongitude, parseCoord } = require('../../utils/geo');
 
 const TYPES = ['CHECK_IN', 'CHECK_OUT'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const DATE_RANGE_MESSAGE = 'Tanggal mulai harus sama dengan atau sebelum tanggal akhir';
+
+function isCalendarDate(value) {
+  if (typeof value !== 'string' || !DATE_RE.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+async function serializeCheckin(record) {
+  const checkin = record.toJSON();
+  const storedUrl = checkin.photoUrl;
+  checkin.photoUrl = null;
+  if (!storedUrl) return checkin;
+
+  try {
+    const url = new URL(storedUrl);
+    const key = decodeURIComponent(url.pathname).match(/\/(attendance-photos\/.+)$/)?.[1];
+    const isHttp = ['https:', 'http:'].includes(url.protocol);
+    if (!key) {
+      if (isHttp) checkin.photoUrl = storedUrl;
+      return checkin;
+    }
+
+    const parts = key.split('/');
+    if (parts.length !== 4 || parts[1] !== String(checkin.companyId) ||
+        parts[2] !== checkin.date || !parts[3].startsWith(`${checkin.employeeId}-${checkin.type}-`)) {
+      return checkin;
+    }
+    if (url.protocol === 'r2:' && url.hostname !== process.env.R2_BUCKET) return checkin;
+    if (url.protocol === 'r2:' || isHttp) {
+      checkin.photoUrl = await getSignedR2Url(key, 3600) || (isHttp ? storedUrl : null);
+    }
+  } catch {
+    // An unreadable reference must not remove attendance status and time.
+  }
+  return checkin;
+}
 
 const verifySchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED']),
@@ -292,7 +330,7 @@ exports.checkin = async (req, res, next) => {
     }
 
     const key = `attendance-photos/${companyId}/${date}/${employeeId}-${type}-${Date.now()}.${photoExt(req.file.mimetype)}`;
-    const photoUrl = await uploadToR2(req.file.buffer, key, req.file.mimetype);
+    const photoUrl = await uploadToR2(req.file.buffer, key, req.file.mimetype, { privateReference: true });
     if (!photoUrl) warnings.push('R2 belum dikonfigurasi — foto tidak tersimpan permanen');
 
     // No admin approval: the submission is recorded immediately as APPROVED and
@@ -329,7 +367,7 @@ exports.checkin = async (req, res, next) => {
     res.status(201).json({
       ok: true,
       data: {
-        checkin,
+        checkin: await serializeCheckin(checkin),
         integrated: true,
         created: { period: integration.createdPeriod, record: integration.createdRecord },
         geofence: {
@@ -355,42 +393,56 @@ exports.list = async (req, res, next) => {
     if (req.query.status) where.status = String(req.query.status).toUpperCase();
     if (req.query.type) where.type = String(req.query.type).toUpperCase();
     if (req.query.employeeId) where.employeeId = req.query.employeeId;
-    if (req.query.dateFrom || req.query.dateTo) {
-      where.date = {};
-      if (req.query.dateFrom) where.date[Op.gte] = req.query.dateFrom;
-      if (req.query.dateTo) where.date[Op.lte] = req.query.dateTo;
+    const { dateFrom, dateTo } = req.query;
+    if ((dateFrom !== undefined && !isCalendarDate(dateFrom)) ||
+        (dateTo !== undefined && !isCalendarDate(dateTo))) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Gunakan tanggal yang sah dalam format YYYY-MM-DD' } });
     }
-    // STAFF sees only their own submissions.
-    if (req.user.role === 'STAFF') {
+    if (dateFrom && dateTo && dateFrom > dateTo) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: DATE_RANGE_MESSAGE } });
+    }
+    if (dateFrom || dateTo) {
+      where.date = {};
+      if (dateFrom) where.date[Op.gte] = dateFrom;
+      if (dateTo) where.date[Op.lte] = dateTo;
+    }
+    // Only ADMIN and HR can read another employee's submissions.
+    if (!['ADMIN', 'HR'].includes(req.user.role)) {
       const me = await db.User.findByPk(req.user.sub, { attributes: ['employeeId'] });
-      if (!me || !me.employeeId) return res.json({ ok: true, data: { checkins: [] }, meta: { total: 0, page: 1, limit: 20, totalPages: 0, hasNext: false, hasPrev: false } });
+      if (!me?.employeeId || (where.employeeId && String(where.employeeId) !== String(me.employeeId))) {
+        const { page, limit } = parsePagination(req.query);
+        return res.json({ ok: true, data: { checkins: [] }, meta: paginationMeta(0, page, limit) });
+      }
       where.employeeId = me.employeeId;
     }
     const { page, limit, offset } = parsePagination(req.query);
     const { count, rows } = await db.PhotoAttendance.findAndCountAll({
       where,
       include: [{ model: db.Employee, as: 'employee', attributes: ['id', 'fullName', 'department', 'jobTitle'] }],
-      order: [['date', 'DESC'], ['created_at', 'DESC']],
+      order: [['date', 'DESC'], ['created_at', 'DESC'], ['id', 'DESC']],
       limit,
       offset,
     });
-    res.json({ ok: true, data: { checkins: rows }, meta: paginationMeta(count, page, limit) });
+    const checkins = await Promise.all(rows.map(serializeCheckin));
+    res.json({ ok: true, data: { checkins }, meta: paginationMeta(count, page, limit) });
   } catch (e) { next(e); }
 };
 
 exports.getOne = async (req, res, next) => {
   try {
-    const rec = await db.PhotoAttendance.findByPk(req.params.id, {
+    const companyId = resolveCompanyId(req);
+    const rec = await db.PhotoAttendance.findOne({
+      where: { id: req.params.id, ...(companyId ? { companyId } : {}) },
       include: [{ model: db.Employee, as: 'employee', attributes: ['id', 'fullName', 'department', 'jobTitle', 'email'] }],
     });
     if (!rec) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Data absensi foto tidak ditemukan' } });
-    if (req.user.role === 'STAFF') {
+    if (!['ADMIN', 'HR'].includes(req.user.role)) {
       const me = await db.User.findByPk(req.user.sub, { attributes: ['employeeId'] });
       if (!me || String(me.employeeId) !== String(rec.employeeId)) {
         return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Akses ditolak' } });
       }
     }
-    res.json({ ok: true, data: { checkin: rec } });
+    res.json({ ok: true, data: { checkin: await serializeCheckin(rec) } });
   } catch (e) { next(e); }
 };
 

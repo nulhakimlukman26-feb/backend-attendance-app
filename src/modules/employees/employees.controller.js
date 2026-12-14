@@ -47,6 +47,14 @@ function normalizeEmploymentStatus(val) {
   return s;
 }
 
+function employeeFields(body) {
+  const { id, payrollComponents, ...fields } = body;
+  for (const key of ['joinDate', 'birthDate', 'contractEndDate']) {
+    if (key in fields) fields[key] = parseExcelDate(fields[key]);
+  }
+  return fields;
+}
+
 exports.list = async (req, res, next) => {
   try {
     const companyId = req.query.companyId || req.user.companyId || req.companyId;
@@ -59,7 +67,7 @@ exports.list = async (req, res, next) => {
       where[Op.or] = [{ fullName: { [Op.like]: q } }, { id: { [Op.like]: q } }, { email: { [Op.like]: q } }];
     }
     const { page, limit, offset } = parsePagination(req.query);
-    const { count, rows } = await db.Employee.findAndCountAll({ where, order:[['full_name','ASC']], limit, offset, include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }] });
+    const { count, rows } = await db.Employee.findAndCountAll({ where, distinct: true, order:[['full_name','ASC'], ['id','ASC']], limit, offset, include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }] });
     res.json({ ok:true, data:{ employees: rows }, meta: paginationMeta(count, page, limit) });
   } catch(e){ next(e); }
 };
@@ -75,14 +83,15 @@ exports.create = async (req, res, next) => {
     }
     const exists = await db.Employee.findByPk(id);
     if (exists) return res.status(409).json({ ok:false, error:{code:'DUPLICATE', message:'ID sudah ada'}});
-    const data = { ...req.body, id, companyId };
-    const payrollComponents = Array.isArray(data.payrollComponents) ? data.payrollComponents : [];
-    delete data.payrollComponents;
-    if (data.joinDate) data.joinDate = parseExcelDate(data.joinDate);
-    if (data.birthDate) data.birthDate = parseExcelDate(data.birthDate);
-    const employee = await db.Employee.create(data);
-    if (payrollComponents.length) await db.EmployeePayrollComponent.bulkCreate(payrollComponents.map(c => ({ ...c, id: undefined, employeeId: id, companyId })));
-    employee.setDataValue('payrollComponents', payrollComponents);
+    const payrollComponents = Array.isArray(req.body.payrollComponents) ? req.body.payrollComponents : [];
+    const employee = await db.sequelize.transaction(async transaction => {
+      const created = await db.Employee.create({ ...employeeFields(req.body), id, companyId }, { transaction });
+      const components = payrollComponents.length
+        ? await db.EmployeePayrollComponent.bulkCreate(payrollComponents.map(c => ({ ...c, id: undefined, employeeId: id, companyId })), { transaction })
+        : [];
+      created.setDataValue('payrollComponents', components);
+      return created;
+    });
     res.status(201).json({ ok:true, data:{ employee }});
   } catch(e){ next(e); }
 };
@@ -143,7 +152,8 @@ exports.importXlsx = async (req, res, next) => {
         joinDate: parseExcelDate(pick('Tanggal Join','Join Date','joinDate','Tanggal Masuk')),
         birthDate: parseExcelDate(pick('Tanggal Lahir','Birth Date','birthDate','Tanggal Kelahiran')),
         contractEndDate: parseExcelDate(pick('Tanggal Akhir Kontrak','Contract End Date','contractEndDate')),
-        employmentStatus: normalizeEmploymentStatus(pick('Status Karyawan','Status','employmentStatus','Status Kerja')),
+        employmentStatus: normalizeEmploymentStatus(pick('Status Kerja','employmentStatus','Status','Status Karyawan')),
+        employeeStatus: text(pick('Status Karyawan','employeeStatus')) || 'Aktif',
         baseSalary: num(pick('Gaji Pokok','Gaji','baseSalary'), 1755000),
         dailySalary: num(pick('Upah Harian','dailySalary'), 85000),
         bankName: text(pick('Bank','bankName')),
@@ -154,6 +164,7 @@ exports.importXlsx = async (req, res, next) => {
         bpjsKesehatan: text(pick('BPJS Kesehatan','bpjsKesehatan')),
         bpjsKetenagakerjaan: text(pick('BPJS Ketenagakerjaan','bpjsKetenagakerjaan')),
         shift: pick('Jadwal / Shift','Jadwal','Shift','shift') || 'Normal',
+        emergencyContact: text(pick('Kontak Darurat','emergencyContact')),
         notes: text(pick('Catatan','notes')),
       });
     }
@@ -174,20 +185,21 @@ exports.getOne = async (req, res, next) => {
 
 exports.update = async (req, res, next) => {
   try {
-    const emp = await db.Employee.findByPk(req.params.id);
-    if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
-    if (req.body.joinDate) req.body.joinDate = parseExcelDate(req.body.joinDate);
-    if (req.body.birthDate) req.body.birthDate = parseExcelDate(req.body.birthDate);
     const payrollComponents = Array.isArray(req.body.payrollComponents) ? req.body.payrollComponents : null;
-    delete req.body.payrollComponents;
-    Object.assign(emp, req.body);
-    // prevent changing PK incorrectly
-    if (req.body.id && req.body.id !== req.params.id) { /* ignore */ delete emp.id; }
-    await emp.save();
-    if (payrollComponents) {
-      await db.EmployeePayrollComponent.destroy({ where:{ employeeId: emp.id } });
-      if (payrollComponents.length) await db.EmployeePayrollComponent.bulkCreate(payrollComponents.map(c => ({ ...c, id: undefined, employeeId: emp.id, companyId: emp.companyId })));
-    }
+    const emp = await db.sequelize.transaction(async transaction => {
+      const employee = await db.Employee.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!employee) return null;
+      await employee.update(employeeFields(req.body), { transaction });
+      if (payrollComponents) {
+        await db.EmployeePayrollComponent.destroy({ where: { employeeId: employee.id }, transaction });
+        const components = payrollComponents.length
+          ? await db.EmployeePayrollComponent.bulkCreate(payrollComponents.map(c => ({ ...c, id: undefined, employeeId: employee.id, companyId: employee.companyId })), { transaction })
+          : [];
+        employee.setDataValue('payrollComponents', components);
+      }
+      return employee;
+    });
+    if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
     res.json({ ok:true, data:{ employee: emp }});
   } catch(e){ next(e); }
 };
@@ -215,7 +227,8 @@ exports.reactivate = async (req, res, next) => {
   try {
     const emp = await db.Employee.findByPk(req.params.id);
     if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
-    emp.employmentStatus = 'Active';
+    if (normalizeEmploymentStatus(emp.employmentStatus) === 'Resigned') emp.employmentStatus = 'Active';
+    emp.employeeStatus = 'Aktif';
     await emp.save();
     res.json({ ok:true, data:{ employee: emp }});
   } catch(e){ next(e); }

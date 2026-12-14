@@ -1,13 +1,14 @@
+const { getStaffReadScope } = require('../../utils/staffReadScope');
 const db = require('../../models');
 const { resolvePeriodFilter, applyDateWhere } = require('../../utils/periodFilter');
 const { Op } = require('sequelize');
 
 exports.listTransactions = async(req,res,next)=>{
   try{
-    const companyId = req.query.companyId||req.user.companyId||req.headers['x-company-id'];
+    const { companyId, employeeId } = await getStaffReadScope(req, req.query.companyId || req.user.companyId || req.headers['x-company-id'], req.query.employeeId);
     const where={};
     if(companyId) where.companyId=companyId;
-    if(req.query.employeeId) where.employeeId=req.query.employeeId;
+    if (employeeId) where.employeeId = employeeId;
     if(req.query.cardType) where.cardType=req.query.cardType;
     // Unified period filter via date field (points date is DATEONLY)
     // Supports ?periodKey=ALL => unfiltered, plus MONTH/DAY/YEAR/WEEK/PRESET etc

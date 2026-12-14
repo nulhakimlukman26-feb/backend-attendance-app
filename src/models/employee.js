@@ -9,6 +9,7 @@ module.exports = (sequelize, DataTypes) => {
     jobTitle: { type: DataTypes.STRING, defaultValue: 'Staf', field: 'job_title' },
     email: DataTypes.STRING,
     phone: DataTypes.STRING,
+    emergencyContact: { type: DataTypes.STRING, field: 'emergency_contact' },
     birthPlace: { type: DataTypes.STRING, field: 'birth_place' },
     birthDate: { type: DataTypes.DATEONLY, field: 'birth_date' },
     joinDate: { type: DataTypes.DATEONLY, field: 'join_date' },
@@ -32,7 +33,7 @@ module.exports = (sequelize, DataTypes) => {
     dailySalary: { type: DataTypes.DECIMAL(14,2), defaultValue: 85000, field: 'daily_salary' },
     overtimeRate: { type: DataTypes.DECIMAL(14,2), defaultValue: 9000, field: 'overtime_rate' },
     payrollType: { type: DataTypes.STRING, defaultValue: 'Monthly', field: 'payroll_type' },
-    photo: DataTypes.TEXT,
+    photo: DataTypes.TEXT('medium'),
     notes: DataTypes.TEXT,
   }, { tableName: 'employees', underscored: true, timestamps: true, indexes: [
     { fields: ['company_id'] }, { fields: ['full_name'] }

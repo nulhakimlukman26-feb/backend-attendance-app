@@ -1,3 +1,4 @@
+const { getStaffReadScope } = require('../../utils/staffReadScope');
 const db = require('../../models');
 const { parseAttendanceFile } = require('../../utils/attendanceParser');
 const { uploadToR2 } = require('../../utils/r2Upload');
@@ -53,10 +54,11 @@ function generateServerSummary(period, records, employees, settings, filterMeta)
   };
 }
 
-function keyFromPeriod(periodStart, periodEnd) {
-  if (!periodStart) return null;
-  const d = new Date(periodStart);
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+// XLSX dates are constructed at local midnight and represent calendar days.
+function spreadsheetDate(date) {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
 }
 
 exports.upload = async (req, res, next) => {
@@ -80,57 +82,59 @@ exports.upload = async (req, res, next) => {
 
     const periodStart = parsed.period.start;
     const periodEnd = parsed.period.end;
-    const periodKey = keyFromPeriod(periodStart, periodEnd) || `unknown-${Date.now()}`;
+    const periodStartDate = periodStart ? spreadsheetDate(periodStart) : null;
+    const periodEndDate = periodEnd ? spreadsheetDate(periodEnd) : null;
+    const periodKey = periodStartDate?.slice(0, 7) || `unknown-${Date.now()}`;
     const label = periodStart ? `${periodStart.toLocaleDateString('id-ID',{month:'long', year:'numeric'})}` : parsed.fileName;
 
-    // Ensure employees exist (auto create minimal if not found)
-    const employeeMap = new Map(); // name lower -> employeeId
-    for (const emp of parsed.employees) {
-      const name = emp.name.trim();
-      const lower = name.toLowerCase();
-      let existing = await db.Employee.findOne({ where:{ companyId, fullName: name }});
-      if (!existing) {
-        // Try case-insensitive
-        existing = await db.Employee.findOne({ where:{ companyId, fullName: { [Op.like]: name } }});
-      }
-      if (!existing) {
-        // Also check aliases
-        const all = await db.Employee.findAll({ where:{ companyId }});
-        for (const a of all) {
-          const aliases = (a.attendanceAliases||[]).map(x=>String(x).toLowerCase());
-          if (aliases.includes(lower) || String(a.fullName).toLowerCase()===lower) { existing=a; break; }
-        }
-      }
-      if (!existing) {
-        // Auto-create stub employee
-        const count = await db.Employee.count({ where:{ companyId }});
-        const newId = `EMP-${String(count+1).padStart(4,'0')}`;
-        existing = await db.Employee.create({
-          id: newId, companyId, fullName: name, department: emp.department||'WAREHOUSE',
-          attendanceAliases: [name],
-        });
-      }
-      employeeMap.set(lower, existing.id);
-      // Also map by userId if provided
-      if (emp.userId) employeeMap.set(String(emp.userId).toLowerCase(), existing.id);
-    }
-
-    // Transaction: upsert period + bulk records
+    // Employee stubs, replacement rows and the upload log commit together.
     const t = await db.sequelize.transaction();
     try {
+      // Ensure employees exist (auto create minimal if not found)
+      const employeeMap = new Map(); // name lower -> employeeId
+      for (const emp of parsed.employees) {
+        const name = emp.name.trim();
+        const lower = name.toLowerCase();
+        let existing = await db.Employee.findOne({ where:{ companyId, fullName: name }, transaction: t });
+        if (!existing) {
+          // Try case-insensitive
+          existing = await db.Employee.findOne({ where:{ companyId, fullName: { [Op.like]: name } }, transaction: t });
+        }
+        if (!existing) {
+          // Also check aliases
+          const all = await db.Employee.findAll({ where:{ companyId }, transaction: t });
+          for (const a of all) {
+            const aliases = (a.attendanceAliases||[]).map(x=>String(x).toLowerCase());
+            if (aliases.includes(lower) || String(a.fullName).toLowerCase()===lower) { existing=a; break; }
+          }
+        }
+        if (!existing) {
+          // Auto-create stub employee
+          const count = await db.Employee.count({ where:{ companyId }, transaction: t });
+          const newId = `EMP-${String(count+1).padStart(4,'0')}`;
+          existing = await db.Employee.create({
+            id: newId, companyId, fullName: name, department: emp.department||'WAREHOUSE',
+            attendanceAliases: [name],
+          }, { transaction: t });
+        }
+        employeeMap.set(lower, existing.id);
+        // Also map by userId if provided
+        if (emp.userId) employeeMap.set(String(emp.userId).toLowerCase(), existing.id);
+      }
+
       let period = await db.AttendancePeriod.findOne({ where:{ companyId, key: periodKey }, transaction:t });
       if (period) {
         period.fileName = req.file.originalname;
-        period.periodStart = periodStart ? periodStart.toISOString().slice(0,10) : period.periodStart;
-        period.periodEnd = periodEnd ? periodEnd.toISOString().slice(0,10) : period.periodEnd;
+        period.periodStart = periodStartDate || period.periodStart;
+        period.periodEnd = periodEndDate || period.periodEnd;
         period.label = label;
         await period.save({ transaction:t });
         await db.AttendanceRecord.destroy({ where:{ periodId: period.id }, transaction:t });
       } else {
         period = await db.AttendancePeriod.create({
           companyId, key: periodKey, label, fileName: req.file.originalname,
-          periodStart: periodStart? periodStart.toISOString().slice(0,10): null,
-          periodEnd: periodEnd? periodEnd.toISOString().slice(0,10): null,
+          periodStart: periodStartDate,
+          periodEnd: periodEndDate,
           uploadedBy: req.user.sub,
         }, { transaction:t });
       }
@@ -146,15 +150,24 @@ exports.upload = async (req, res, next) => {
             periodId: period.id,
             companyId,
             employeeId: eid,
-            date: rec.date.toISOString().slice(0,10),
+            date: spreadsheetDate(rec.date),
             checkIn: rec.checkIn,
             checkOut: rec.checkOut,
             rawTimestamps: rec.rawTimestamps,
             status: rec.status,
             dataStatus: rec.dataStatus,
           };
+          const key = `${eid}|${row.date}`;
+          const existing = recordsByEmployeeDate.get(key);
+          if (existing) {
+            if (existing.checkIn === row.checkIn && existing.checkOut === row.checkOut &&
+                JSON.stringify(existing.rawTimestamps) === JSON.stringify(row.rawTimestamps)) continue;
+            throw Object.assign(new Error('Terdapat beberapa baris absensi dengan waktu berbeda untuk karyawan dan tanggal yang sama'), {
+              status: 400, code: 'DUPLICATE_ATTENDANCE_DATE',
+            });
+          }
           recordsToCreate.push(row);
-          recordsByEmployeeDate.set(`${eid}|${row.date}`, row);
+          recordsByEmployeeDate.set(key, row);
         }
       }
 
@@ -162,8 +175,6 @@ exports.upload = async (req, res, next) => {
       // photo check-ins before inserting the rebuilt period. This keeps photo
       // times in the same records consumed by Detail and Rekap even when the
       // uploaded spreadsheet contains no photo-derived timestamps.
-      const periodStartDate = periodStart ? periodStart.toISOString().slice(0,10) : `${periodKey}-01`;
-      const periodEndDate = periodEnd ? periodEnd.toISOString().slice(0,10) : null;
       if (/^\d{4}-\d{2}$/.test(periodKey) && periodEndDate) {
         const approvedPhotos = await db.PhotoAttendance.findAll({
           where: {
@@ -441,7 +452,7 @@ exports.deletePeriod = async (req, res, next) => {
 
 exports.listRecords = async (req, res, next) => {
   try {
-    const companyId = req.query.companyId || req.user.companyId || req.headers['x-company-id'];
+    const { companyId, employeeId } = await getStaffReadScope(req, req.query.companyId || req.user.companyId || req.headers['x-company-id'], req.query.employeeId);
     // Unified period filter resolution (supports periodKey, type+date, type+startDate/endDate, preset, year, dateFrom/dateTo)
     const filter = resolvePeriodFilter(req.query, {});
     if (filter.isInvalid) return res.status(400).json({ ok:false, error:{ code:'VALIDATION_ERROR', message: filter.error.message }});
@@ -481,7 +492,7 @@ exports.listRecords = async (req, res, next) => {
       }
     }
     // Additional legacy fields
-    if(req.query.employeeId) where.employeeId = req.query.employeeId;
+    if (employeeId) where.employeeId = employeeId;
     // Support department filter via employee join if needed — for payroll/generic we keep simple
     // Support explicit ?department= filter: filter records by employee department
     if(req.query.department){
@@ -506,7 +517,7 @@ exports.listRecords = async (req, res, next) => {
     }
     const limit = Math.min(parseInt(req.query.limit||'100'),500);
     const offset = parseInt(req.query.offset||'0',10) || 0;
-    const { count, rows } = await db.AttendanceRecord.findAndCountAll({ where, order:[['date','ASC']], limit, offset });
+    const { count, rows } = await db.AttendanceRecord.findAndCountAll({ where, order:[['date','ASC'],['id','ASC']], limit, offset });
     res.json({ ok:true, data:{ records: rows, total: count, limit, offset, filter: filter.isEmpty ? null : filter }});
   } catch(e){ next(e); }
 };

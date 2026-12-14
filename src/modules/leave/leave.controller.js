@@ -1,7 +1,19 @@
+const { getStaffReadScope } = require('../../utils/staffReadScope');
 const db = require('../../models');
 const { uploadToR2 } = require('../../utils/r2Upload');
 
-exports.list = async(req,res,next)=>{ try{ const where={}; if(req.query.companyId||req.user.companyId) where.companyId=req.query.companyId||req.user.companyId; if(req.query.employeeId) where.employeeId=req.query.employeeId; if(req.query.type) where.type=req.query.type; if(req.query.status) where.status=req.query.status; const list=await db.LeaveRecord.findAll({where, order:[['start_date','DESC']]}); res.json({ok:true,data:{leaves:list}});}catch(e){next(e);} };
+exports.list = async (req, res, next) => {
+  try {
+    const { companyId, employeeId } = await getStaffReadScope(req, req.query.companyId || req.user.companyId, req.query.employeeId);
+    const where = {};
+    if (companyId) where.companyId = companyId;
+    if (employeeId) where.employeeId = employeeId;
+    if (req.query.type) where.type = req.query.type;
+    if (req.query.status) where.status = req.query.status;
+    const leaves = await db.LeaveRecord.findAll({ where, order: [['startDate', 'DESC']] });
+    res.json({ ok: true, data: { leaves } });
+  } catch (error) { next(error); }
+};
 
 exports.create = async(req,res,next)=>{
   try{

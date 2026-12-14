@@ -1,3 +1,4 @@
+const { getStaffReadScope } = require('../../utils/staffReadScope');
 const db = require('../../models');
 const { Op } = require('sequelize');
 const { resolvePeriodFilter, parsePrefixedKey } = require('../../utils/periodFilter');
@@ -20,9 +21,9 @@ exports.upsertConfig = async(req,res,next)=>{ try{ const companyId=req.body.comp
 
 exports.listScores = async(req,res,next)=>{
   try{
-    const companyId = req.query.companyId||req.user.companyId||req.headers['x-company-id'];
+    const { companyId, employeeId } = await getStaffReadScope(req, req.query.companyId || req.user.companyId || req.headers['x-company-id'], req.query.employeeId);
     const where={}; if(companyId) where.companyId=companyId;
-    if(req.query.employeeId) where.employeeId=req.query.employeeId;
+    if (employeeId) where.employeeId = employeeId;
     // Unified period filtering: supports ?periodKey=YYYY-MM, DAY_*, YEAR_*, WEEK, PRESET, ?type=DAY&date= etc
     // Also respects ?periodKey=ALL => unfiltered (frontend sends txPeriodFilter ALL)
     const filter = resolvePeriodFilter(req.query, {});
@@ -32,12 +33,12 @@ exports.listScores = async(req,res,next)=>{
     } else if (!filter.isEmpty) {
       if (filter.type === 'MONTH') {
         // Validate period exists, return 404 PERIOD_NOT_FOUND if missing (frontend handles empty via month-picker--empty)
-        const exists = await db.AttendancePeriod.findOne({ where:{ companyId, key: filter.monthKey }});
+        const exists = req.user.role === 'STAFF' || await db.AttendancePeriod.findOne({ where:{ companyId, key: filter.monthKey }});
         if(!exists) return res.status(404).json({ ok:false, error:{ code:'PERIOD_NOT_FOUND', message:`Periode ${filter.monthKey} tidak ditemukan` }});
         where.periodKey = filter.monthKey;
       } else if (filter.type === 'DAY') {
         const monthKey = filter.monthKey;
-        const exists = await db.AttendancePeriod.findOne({ where:{ companyId, key: monthKey }});
+        const exists = req.user.role === 'STAFF' || await db.AttendancePeriod.findOne({ where:{ companyId, key: monthKey }});
         if(!exists) return res.status(404).json({ ok:false, error:{ code:'PERIOD_NOT_FOUND', message:`Periode ${monthKey} tidak ditemukan` }});
         where.periodKey = monthKey; // KPI scores are monthly granularity, map DAY -> month
       } else if (filter.type === 'YEAR') {
