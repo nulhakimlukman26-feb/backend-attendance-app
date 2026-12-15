@@ -1,7 +1,7 @@
 const db = require('../models');
 
-async function getStaffReadScope(req, companyId, employeeId) {
-  if (req.user.role !== 'STAFF') return { companyId, employeeId };
+async function getStaffReadScope(req, companyId, employeeId, selfOnly = req.user.role === 'STAFF') {
+  if (!selfOnly) return { companyId, employeeId };
   const user = await db.User.findByPk(req.user.sub, { attributes: ['employeeId'] });
   const employee = user?.employeeId && await db.Employee.findByPk(user.employeeId, {
     attributes: ['id', 'companyId'],

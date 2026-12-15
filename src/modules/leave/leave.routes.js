@@ -6,8 +6,8 @@ const router = express.Router();
 
 router.get('/', authenticate, ctrl.list);
 router.post('/', authenticate, upload.single('attachment'), ctrl.create);
-router.patch('/:id', authenticate, authorize('ADMIN','HR'), ctrl.update);
-router.delete('/:id', authenticate, authorize('ADMIN','HR'), ctrl.remove);
+router.patch('/:id', authenticate, authorize('ADMIN'), ctrl.update);
+router.delete('/:id', authenticate, authorize('ADMIN'), ctrl.remove);
 router.get('/:employeeId/quota', authenticate, ctrl.quota);
 router.get('/:employeeId/summary', authenticate, ctrl.summary);
 

@@ -1488,6 +1488,9 @@ const swaggerDefinition = {
         requestBody: {
           required: true,
           content: {
+            'application/json': { schema: { $ref: '#/components/schemas/Leave' }, example: {
+              type: 'CUTI', startDate: '2026-12-21', endDate: '2026-12-22', reason: 'Acara keluarga',
+            } },
             'multipart/form-data': {
               schema: {
                 type: 'object',
@@ -1504,19 +1507,19 @@ const swaggerDefinition = {
             },
           },
         },
-        responses: { 201: { description: 'Created → { leave } (status PENDING)' } },
+        responses: { 201: { description: 'Created → { leave } (karyawan: CUTI/IZIN PENDING, SAKIT APPROVED)' } },
       },
     },
     '/leave/{id}': {
       patch: {
-        tags: ['Leave'], summary: 'Update (ADMIN/HR, e.g. status approve/reject)',
+        tags: ['Leave'], summary: 'Update (ADMIN, e.g. status approve/reject)',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Leave' } } } },
-        responses: { 200: { description: 'OK → { leave }' } },
+        responses: { 200: { description: 'OK → { leave }' }, 409: { description: 'Pengajuan sudah diproses' } },
       },
       delete: {
-        tags: ['Leave'], summary: 'Delete (ADMIN/HR)',
+        tags: ['Leave'], summary: 'Delete (ADMIN)',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
