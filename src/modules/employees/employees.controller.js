@@ -178,17 +178,20 @@ exports.importXlsx = async (req, res, next) => {
 exports.getOne = async (req, res, next) => {
   try {
     const emp = await db.Employee.findByPk(req.params.id, { include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }] });
-    if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
+    if (!emp || emp.id!==req.params.id || emp.companyId!==req.user.companyId) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
     res.json({ ok:true, data:{ employee: emp }});
   } catch(e){ next(e); }
 };
 
 exports.update = async (req, res, next) => {
   try {
+    if ((req.body.id && req.body.id!==req.params.id) || (req.body.employeeId && req.body.employeeId!==req.params.id) ||
+        (req.body.companyId && req.body.companyId!==req.user.companyId))
+      return res.status(422).json({ok:false,error:{message:'ID karyawan atau perusahaan berbeda'}});
     const payrollComponents = Array.isArray(req.body.payrollComponents) ? req.body.payrollComponents : null;
     const emp = await db.sequelize.transaction(async transaction => {
       const employee = await db.Employee.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
-      if (!employee) return null;
+      if (!employee || employee.id!==req.params.id || employee.companyId!==req.user.companyId) return null;
       await employee.update(employeeFields(req.body), { transaction });
       if (payrollComponents) {
         await db.EmployeePayrollComponent.destroy({ where: { employeeId: employee.id }, transaction });
@@ -199,7 +202,7 @@ exports.update = async (req, res, next) => {
       }
       return employee;
     });
-    if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
+    if (!emp || emp.id!==req.params.id || emp.companyId!==req.user.companyId) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
     res.json({ ok:true, data:{ employee: emp }});
   } catch(e){ next(e); }
 };

@@ -1126,111 +1126,19 @@ const swaggerDefinition = {
       },
     },
     // ── Payroll ─────────────────────────────────────────────
-    '/payroll/calculate': {
-      post: {
-        tags: ['Payroll'], summary: 'Calculate incl. Telat deduction + Lembur pay (not persisted). Monthly YYYY-MM only (DAY_ normalized)',
-        security: [{ bearerAuth: [] }],
-        requestBody: {
-          required: true,
-          content: {
-            'application/json': {
-              schema: {
-                type: 'object', required: ['periodKey', 'employeeId'],
-                properties: {
-                  periodKey: { type: 'string', example: '2026-07' },
-                  employeeId: { type: 'string' },
-                  manualAdjustments: { type: 'array', items: { type: 'object', properties: { amount: { type: 'number' }, note: { type: 'string' } } } },
-                  payrollNote: { type: 'string' }, companyId: { type: 'string' },
-                },
-              },
-            },
-          },
-        },
-        responses: { 200: { description: 'OK → { payroll { present, incomplete, lateMinutes, lateDeduction, overtimeMinutes, overtimePay, gross, deductions, net, breakdown, details[] } }' }, 404: { description: 'EMPLOYEE_NOT_FOUND / PERIOD_NOT_FOUND' } },
-      },
-    },
-    '/payroll/snapshots': {
-      get: {
-        tags: ['Payroll'], summary: 'List snapshots (?periodKey=)',
-        security: [{ bearerAuth: [] }],
-        parameters: [{ $ref: '#/components/parameters/CompanyIdQuery' }, { in: 'query', name: 'periodKey', schema: { type: 'string' } }],
-        responses: { 200: { description: 'OK → { snapshots }' } },
-      },
-      post: {
-        tags: ['Payroll'], summary: 'Persist snapshot (ADMIN/HR)',
-        security: [{ bearerAuth: [] }],
-        requestBody: {
-          required: true,
-          content: {
-            'application/json': {
-              schema: {
-                type: 'object', required: ['periodKey', 'employeeId', 'payload'],
-                properties: {
-                  periodKey: { type: 'string' }, employeeId: { type: 'string' },
-                  payload: { type: 'object' }, companyId: { type: 'string' },
-                },
-              },
-            },
-          },
-        },
-        responses: { 200: { description: 'OK → { snapshot, created }' } },
-      },
-    },
-    '/payroll/snapshots/{periodKey}/{employeeId}': {
-      get: {
-        tags: ['Payroll'], summary: 'Single snapshot',
-        security: [{ bearerAuth: [] }],
-        parameters: [
-          { in: 'path', name: 'periodKey', required: true, schema: { type: 'string' } },
-          { in: 'path', name: 'employeeId', required: true, schema: { type: 'string' } },
-          { $ref: '#/components/parameters/CompanyIdQuery' },
-        ],
-        responses: { 200: { description: 'OK → { snapshot }' }, 404: { description: 'NOT_FOUND' } },
-      },
-    },
-    '/payroll/archive': {
-      post: {
-        tags: ['Payroll'], summary: 'Archive payslip → id SLIP-<period>-<emp> (ADMIN/HR)',
-        security: [{ bearerAuth: [] }],
-        requestBody: {
-          required: true,
-          content: {
-            'application/json': {
-              schema: {
-                type: 'object', required: ['periodKey', 'employeeId', 'payload'],
-                properties: {
-                  periodKey: { type: 'string' }, periodLabel: { type: 'string' },
-                  employeeId: { type: 'string' }, fullName: { type: 'string' },
-                  department: { type: 'string' }, jobTitle: { type: 'string' },
-                  payload: { type: 'object' }, companyId: { type: 'string' },
-                },
-              },
-            },
-          },
-        },
-        responses: { 200: { description: 'OK → { archive, created }' } },
-      },
-    },
-    '/payroll/archives': {
-      get: {
-        tags: ['Payroll'], summary: 'List archives (?periodKey=&employeeId=)',
-        security: [{ bearerAuth: [] }],
-        parameters: [
-          { $ref: '#/components/parameters/CompanyIdQuery' },
-          { in: 'query', name: 'periodKey', schema: { type: 'string' } },
-          { in: 'query', name: 'employeeId', schema: { type: 'string' } },
-        ],
-        responses: { 200: { description: 'OK → { archives }' } },
-      },
-    },
-    '/payroll/archives/{id}': {
-      delete: {
-        tags: ['Payroll'], summary: 'Delete archive (ADMIN)',
-        security: [{ bearerAuth: [] }],
-        parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
-        responses: { 200: { description: 'Deleted' } },
-      },
-    },
+    '/payroll/access': {get:{tags:['Payroll'],summary:'Current company reviewer and Finance grants',security:[{bearerAuth:[]}],responses:{200:{description:'hr, finance'}}}},
+    '/payroll/review': {get:{tags:['Payroll'],summary:'Final versions and payment status. Reviewers also see the draft and legacy flags.',
+      security:[{bearerAuth:[]}],parameters:[{in:'query',name:'periodKey',required:true,schema:{type:'string',example:'2026-07'}},{in:'query',name:'self',schema:{type:'boolean'}}],
+      responses:{200:{description:'versions[].rows[], draft, legacy, employees'},403:{description:'No grant or linked employee'}}}},
+    ...Object.fromEntries(Object.entries({
+      calculate:['Preview reconciled company period or save HR draft',{save:false,previous:0,reason:'Rekonsiliasi',requestId:'uuid',input:{approval:'SK-01',people:[],bonus:{orders:0,rate:0}}}],
+      approve:['Approve an HR draft as Finance and append a final version',{draftId:1}],
+      payments:['Confirm a payment once per company reference',{version:2,employeeId:'TEST',reference:'BANK-01',amount:40000,date:'2026-08-01',method:'Bank'}],
+      print:['Record authorized print access',{version:2,employeeId:'TEST'}]
+    }).map(([key,[summary,fields]])=>['/payroll/'+key,{post:{
+      tags:['Payroll'],summary,security:[{bearerAuth:[]}],requestBody:{required:true,content:{'application/json':{schema:{type:'object'},example:{periodKey:'2026-07',...fields}}}},
+      responses:{200:{description:'Result or event ID'},403:{description:'Forbidden'},422:{description:'Invalid or incomplete evidence'}}
+    }}])),
     // ── THR ─────────────────────────────────────────────────
     '/thr/settings': {
       get: {

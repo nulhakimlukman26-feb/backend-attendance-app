@@ -230,7 +230,7 @@ export function toPeriodQuery(f) {
 
 Rules & gotchas:
 - `periodKey=ALL` = explicitly unfiltered (supported by summary/records/scores/points/discipline).
-- `DAY_` keys auto-normalize to their month for **payroll calculate, KPI scores, evaluations** (monthly granularity). `YEAR_/WEEK_/PRESET_` are **rejected (400)** by `POST /payroll/calculate` — normalize to `YYYY-MM` client-side before calling.
+- `DAY_` keys auto-normalize to their month for **KPI scores, evaluations** (monthly granularity). `YEAR_/WEEK_/PRESET_` are **rejected (422)** by `POST /payroll/calculate` — normalize to `YYYY-MM` client-side before calling.
 - Missing month period → `404 PERIOD_NOT_FOUND` — render the "empty period" state (MonthPicker `--empty` pattern), not a generic error.
 - Every filter-aware response echoes `filter` — store it to label the view (`summary.label`).
 
@@ -268,17 +268,18 @@ Identical CRUD pattern (`GET /` list, `POST /` create, `GET|PATCH|DELETE /:id`),
 
 ## 8. Payroll (`/payroll`)
 
-Monthly granularity only — normalize filter to `YYYY-MM` first (§4.4).
+Use a month in `YYYY-MM` and the authenticated active company. Never supply a calculated net or fall back to a browser snapshot. The former snapshot, archive and delete endpoints return 410. Generic backup excludes payroll slips and the event ledger.
 
-| Step | Call |
+| Action | Contract |
 |---|---|
-| 1 Preview (not persisted) | `POST /payroll/calculate` `{ periodKey*, employeeId*, manualAdjustments: [{amount, note}], payrollNote, companyId }` → `{ payroll: { present, incomplete, gross, deductions, net, breakdown } }` |
-| 2 Finalize (ADMIN/HR) | `POST /payroll/snapshots` `{ periodKey*, employeeId*, payload* (= step-1 result), companyId }` → `{ snapshot, created }` |
-| 3 List | `GET /payroll/snapshots?periodKey=` → `{ snapshots }` · single: `GET /payroll/snapshots/:periodKey/:employeeId` → `{ snapshot }` |
-| 4 Archive slip (ADMIN/HR) | `POST /payroll/archive` `{ periodKey*, employeeId*, payload*, periodLabel, fullName, department, jobTitle, companyId }` (id = `SLIP-<period>-<emp>`) → `{ archive, created }` |
-| 5 Archives | `GET /payroll/archives?periodKey=&employeeId=` → `{ archives }` · `DELETE /payroll/archives/:id` (**ADMIN** only) |
+| Rights | GET /payroll/access returns hr and finance flags. Explicit PAYROLL_REVIEWERS and PAYROLL_FINANCE grants use comma-separated companyId:userId pairs. HR review also requires HR or ADMIN. |
+| View | GET /payroll/review?periodKey=2026-07 returns versions and, for reviewers, source records, legacy flags and the draft. Add self=true for employee-only access. |
+| Preview | POST /payroll/calculate with periodKey, input and save=false. Include all employee IDs, sourced work intervals, calendar days, approved rates and component events. See the payroll test fixture and Swagger. |
+| Save draft | Same route with save=true, unique requestId, reason and previous equal to the latest draft or final event ID, initially 0. |
+| Issue | POST /payroll/approve with periodKey and draftId as a distinct Finance user. Corrections append a new version. |
+| Settle | POST /payroll/payments with periodKey, version (event ID), employeeId, amount, method, date, reference and instruction=true for pending or false for confirmed. Reuse exactly the same reference for a retry. |
+| Print | POST /payroll/print with periodKey, version (event ID) and employeeId before printing the selected frozen slip. |
 
-UI flow: per-employee "Hitung" → preview modal (editable adjustments) → "Simpan snapshot" → "Arsipkan slip" → print from archive payload.
 
 ---
 
