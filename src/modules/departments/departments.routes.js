@@ -1,14 +1,14 @@
 const express = require('express');
 const ctrl = require('./departments.controller');
-const { authenticate, authorize } = require('../../middleware/auth');
+const { authenticate, permit } = require('../../middleware/auth');
 const router = express.Router();
 
-router.get('/', authenticate, ctrl.list);
-router.post('/', authenticate, authorize('ADMIN','HR'), ctrl.create);
-router.get('/:id', authenticate, ctrl.getOne);
-router.patch('/:id', authenticate, authorize('ADMIN','HR'), ctrl.update);
-router.delete('/:id', authenticate, authorize('ADMIN','HR'), ctrl.remove);
-router.post('/auto-seed', authenticate, authorize('ADMIN','HR'), ctrl.autoSeed);
+router.get('/', authenticate, permit('departments', 'view'), ctrl.list);
+router.post('/', authenticate, permit('departments', 'create'), ctrl.create);
+router.get('/:id', authenticate, permit('departments', 'view'), ctrl.getOne);
+router.patch('/:id', authenticate, permit('departments', 'update'), ctrl.update);
+router.delete('/:id', authenticate, permit('departments', 'delete'), ctrl.remove);
+router.post('/auto-seed', authenticate, permit('departments', 'create'), ctrl.autoSeed);
 
 // contract-types nested but separate routes mounted same router prefix differently
 module.exports = router;

@@ -1,6 +1,6 @@
 const { z } = require('zod');
 
-const RoleEnum = z.enum(['ADMIN', 'HR', 'MANAGER', 'STAFF']);
+const RoleEnum = z.enum(['ADMIN', 'HR', 'MANAGER', 'STAFF', 'SUPER_ADMIN']);
 
 // On create the account MUST be linked to an employee record.
 // Email is integrated with the employee email: when `email` is supplied it

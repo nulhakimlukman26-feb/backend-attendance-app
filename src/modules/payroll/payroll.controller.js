@@ -7,9 +7,6 @@ const hash = (...values) => createHash('sha256').update(JSON.stringify(values)).
 function allow(ok) {
   if (!ok) throw Object.assign(new Error('Akses payroll ditolak'), { status: 403 });
 }
-function grant(name, user) {
-  return (process.env['PAYROLL_' + name] || '').split(',').includes(user.activeCompanyId + ':' + user.id);
-}
 function endpoint(action) {
   return async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -27,12 +24,17 @@ function endpoint(action) {
       );
       const { periodKey } = body;
       if (action !== 'access') month(periodKey);
-      const hr = ['HR', 'ADMIN'].includes(user.role) && grant('REVIEWERS', user);
-      const finance = grant('FINANCE', user);
-      const manager = hr || finance;
+      const hr = req.can('payroll','create') || req.can('payroll','update');
+      const finance = req.can('payroll','approve') || req.can('payroll','pay');
+      const manager = req.can('payroll');
       if (action === 'access') return res.json({ ok: true, data: { hr, finance } });
       const self = body.self === true || body.self === 'true';
       const own = self || !manager;
+      if(action==='approve')allow(req.can('payroll','approve'));
+      if(action==='payments')allow(req.can('payroll','pay'));
+      if(action==='calculate')allow(hr);
+      if(own)allow(req.can('employeePayslip'));
+      if(action==='print')allow(req.can(own?'employeePayslip':'payroll','print'));
       allow(
         !own ||
           (user.employeeId && (await db.Employee.findOne({ where: { id: user.employeeId, companyId } }))),
@@ -171,7 +173,7 @@ function endpoint(action) {
         }
         allow(!own);
         if (action === 'calculate') {
-          allow(hr);
+          allow(req.can('payroll',draft || latest ? 'update':'create'));
           check(body.save === undefined || typeof body.save === 'boolean', 'Status simpan tidak valid');
           const result = await calculate(body.input);
           if (!body.save) return result;
@@ -193,7 +195,6 @@ function endpoint(action) {
           return { id: event.id };
         }
         if (action === 'approve') {
-          allow(finance);
           check(draft && draft.id === body.draftId, 'Draf tidak tersedia atau telah berubah');
           allow(draft.actor !== sub);
           check(
@@ -217,7 +218,6 @@ function endpoint(action) {
           });
           return { id: event.id };
         }
-        allow(finance);
         const reference = required(body.reference, 'Referensi transaksi');
         check(
           body.instruction === undefined || typeof body.instruction === 'boolean',

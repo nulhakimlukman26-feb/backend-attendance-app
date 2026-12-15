@@ -34,7 +34,7 @@ const swaggerDefinition = {
   tags: [
     { name: 'Health', description: 'Health checks' },
     { name: 'Auth', description: 'bcrypt + JWT login, refresh, session' },
-    { name: 'Users', description: 'User accounts linked to employees (email integrated with employees.email). Writes ADMIN only, read ADMIN/HR' },
+    { name: 'Users', description: 'User accounts linked to employees (email integrated with employees.email). Requires userAccounts permissions' },
     { name: 'Companies', description: 'Multi-company master' },
     { name: 'Employees', description: 'Employee registry + xlsx import' },
     { name: 'Attendance', description: 'Upload pipeline, periods, records, manual overrides' },
@@ -107,7 +107,7 @@ const swaggerDefinition = {
           username: { type: 'string' },
           email: { type: 'string' },
           displayName: { type: 'string' },
-          role: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF'] },
+          role: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF', 'SUPER_ADMIN'] },
           activeCompanyId: { type: 'string' },
           employeeId: { type: 'string', description: 'Linked employees.id — email must match employees.email' },
         },
@@ -281,6 +281,28 @@ const swaggerDefinition = {
     },
   },
   paths: {
+    '/role-permissions': {
+      get: {
+        tags: ['Access'], summary: 'List feature actions and role policies (SUPER_ADMIN)',
+        security: [{ bearerAuth: [] }],
+        responses: { 200: { description: 'data.features and data.policies with revision' }, 403: { description: 'Forbidden' } },
+      },
+    },
+    '/role-permissions/{role}': {
+      put: {
+        tags: ['Access'], summary: 'Replace global role permissions (SUPER_ADMIN)',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'role', in: 'path', required: true, schema: { type: 'string', enum: ['ADMIN','HR','MANAGER','STAFF'] } }],
+        requestBody: { required: true, content: { 'application/json': { schema: {
+          type: 'object', required: ['revision','permissions'], properties: {
+            revision: { type: 'integer', minimum: 0 },
+            permissions: { type: 'object', additionalProperties: { type: 'array', items: { type: 'string' } } }
+          }, example: { revision: 0, permissions: { dashboard: ['view'], employees: ['view','create'] } }
+        } } } },
+        responses: { 200: { description: 'Saved with new revision' }, 403: { description: 'Forbidden' },
+          409: { description: 'Stale revision' }, 422: { description: 'Unknown role, feature or action, or missing view' } },
+      },
+    },
     // ── Health ──────────────────────────────────────────────
     '/health': {
       get: {
@@ -293,7 +315,7 @@ const swaggerDefinition = {
     '/auth/register': {
       post: {
         tags: ['Auth'], summary: 'Create user (bootstrap)',
-        description: 'Requires ADMIN. Body: username*, password* (min 3), email, displayName, role, activeCompanyId.',
+        description: 'Requires SUPER_ADMIN. Body: username*, password* (min 3), email, displayName, role, activeCompanyId.',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -304,7 +326,7 @@ const swaggerDefinition = {
                 properties: {
                   username: { type: 'string' }, email: { type: 'string' },
                   password: { type: 'string' }, displayName: { type: 'string' },
-                  role: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF'] },
+                  role: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF', 'SUPER_ADMIN'] },
                   activeCompanyId: { type: 'string' },
                 },
               },
@@ -371,7 +393,7 @@ const swaggerDefinition = {
     },
     '/auth/me': {
       get: {
-        tags: ['Auth'], summary: 'Current user',
+        tags: ['Auth'], summary: 'Current user including role and effective permissions by feature',
         security: [{ bearerAuth: [] }],
         responses: { 200: { description: 'OK → { user }' }, 404: { description: 'NOT_FOUND' } },
       },
@@ -394,11 +416,11 @@ const swaggerDefinition = {
     // ── Users ─────────────────────────────────────────────
     '/users': {
       get: {
-        tags: ['Users'], summary: 'List users + search + pagination (ADMIN/HR)',
+        tags: ['Users'], summary: 'List users + search + pagination',
         security: [{ bearerAuth: [] }],
         parameters: [
           { in: 'query', name: 'q', schema: { type: 'string' }, description: 'Search username/displayName/email.' },
-          { in: 'query', name: 'role', schema: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF'] } },
+          { in: 'query', name: 'role', schema: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF', 'SUPER_ADMIN'] } },
           { in: 'query', name: 'companyId', schema: { type: 'string' }, description: 'Filter by activeCompanyId.' },
           { in: 'query', name: 'employeeId', schema: { type: 'string' } },
           { $ref: '#/components/parameters/PageQuery' },
@@ -407,7 +429,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { users }, meta { page, limit, total }' } },
       },
       post: {
-        tags: ['Users'], summary: 'Create user linked to employee (ADMIN)',
+        tags: ['Users'], summary: 'Create user linked to employee',
         description: 'employeeId* required. Email is integrated with employees.email: omit `email` to inherit it, or send one that matches — otherwise 400 EMAIL_MISMATCH. displayName defaults to employee fullName, activeCompanyId defaults to employee company.',
         security: [{ bearerAuth: [] }],
         requestBody: {
@@ -419,7 +441,7 @@ const swaggerDefinition = {
                 properties: {
                   username: { type: 'string' }, password: { type: 'string' },
                   email: { type: 'string' }, displayName: { type: 'string' },
-                  role: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF'] },
+                  role: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF', 'SUPER_ADMIN'] },
                   activeCompanyId: { type: 'string' }, employeeId: { type: 'string' },
                 },
               },
@@ -436,13 +458,13 @@ const swaggerDefinition = {
     },
     '/users/{id}': {
       get: {
-        tags: ['Users'], summary: 'User detail incl. linked employee (ADMIN/HR)',
+        tags: ['Users'], summary: 'User detail incl. linked employee',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'OK → { user }' }, 404: { description: 'NOT_FOUND' } },
       },
       patch: {
-        tags: ['Users'], summary: 'Update user (ADMIN). Email change must stay in sync with linked employee email',
+        tags: ['Users'], summary: 'Update user. Email change must stay in sync with linked employee email',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: {
@@ -452,7 +474,7 @@ const swaggerDefinition = {
                 type: 'object',
                 properties: {
                   displayName: { type: 'string' }, email: { type: 'string' },
-                  role: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF'] },
+                  role: { type: 'string', enum: ['ADMIN', 'HR', 'MANAGER', 'STAFF', 'SUPER_ADMIN'] },
                   activeCompanyId: { type: 'string' }, employeeId: { type: 'string' },
                   password: { type: 'string', description: 'Admin reset (no current password needed).' },
                 },
@@ -463,7 +485,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { user }' }, 400: { description: 'EMAIL_MISMATCH / CANNOT_DEMOTE_SELF' } },
       },
       delete: {
-        tags: ['Users'], summary: 'Delete user, revoke sessions (ADMIN, not self, not last ADMIN)',
+        tags: ['Users'], summary: 'Delete user, revoke sessions (not self, not last ADMIN)',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' }, 400: { description: 'CANNOT_DELETE_SELF / LAST_ADMIN' } },
@@ -471,7 +493,7 @@ const swaggerDefinition = {
     },
     '/users/{id}/reset-password': {
       post: {
-        tags: ['Users'], summary: 'Reset password + revoke sessions (ADMIN)',
+        tags: ['Users'], summary: 'Reset password + revoke sessions',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: {
@@ -493,7 +515,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { companies }' } },
       },
       post: {
-        tags: ['Companies'], summary: 'Create company (ADMIN/HR)',
+        tags: ['Companies'], summary: 'Create company',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: {
@@ -521,14 +543,14 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { company }' }, 404: { description: 'NOT_FOUND' } },
       },
       patch: {
-        tags: ['Companies'], summary: 'Update company (ADMIN/HR)',
+        tags: ['Companies'], summary: 'Update company',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Company' } } } },
         responses: { 200: { description: 'OK → { company }' } },
       },
       delete: {
-        tags: ['Companies'], summary: 'Delete company (ADMIN, blocked if last)',
+        tags: ['Companies'], summary: 'Delete company (blocked if last)',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -544,7 +566,7 @@ const swaggerDefinition = {
     },
     '/companies/{id}/logo': {
       post: {
-        tags: ['Companies'], summary: 'Upload company logo (ADMIN/HR, multipart → R2)',
+        tags: ['Companies'], summary: 'Upload company logo (multipart → R2)',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: {
@@ -574,7 +596,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { employees }, meta { page, limit, total }' } },
       },
       post: {
-        tags: ['Employees'], summary: 'Create employee (ADMIN/HR, auto EMP-XXXX)',
+        tags: ['Employees'], summary: 'Create employee (auto EMP-XXXX)',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -585,7 +607,7 @@ const swaggerDefinition = {
     },
     '/employees/import': {
       post: {
-        tags: ['Employees'], summary: 'Bulk import from .xlsx (ADMIN/HR)',
+        tags: ['Employees'], summary: 'Bulk import from .xlsx',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -609,14 +631,14 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { employee }' }, 404: { description: 'NOT_FOUND' } },
       },
       patch: {
-        tags: ['Employees'], summary: 'Update employee (ADMIN/HR)',
+        tags: ['Employees'], summary: 'Update employee',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Employee' } } } },
         responses: { 200: { description: 'OK → { employee }' } },
       },
       delete: {
-        tags: ['Employees'], summary: 'Hard delete (ADMIN/HR)',
+        tags: ['Employees'], summary: 'Hard delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -624,7 +646,7 @@ const swaggerDefinition = {
     },
     '/employees/{id}/resign': {
       post: {
-        tags: ['Employees'], summary: 'Mark Resigned (ADMIN/HR)',
+        tags: ['Employees'], summary: 'Mark Resigned',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'OK → { employee }' } },
@@ -632,7 +654,7 @@ const swaggerDefinition = {
     },
     '/employees/{id}/reactivate': {
       post: {
-        tags: ['Employees'], summary: 'Re-activate (ADMIN/HR)',
+        tags: ['Employees'], summary: 'Re-activate',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'OK → { employee }' } },
@@ -649,7 +671,7 @@ const swaggerDefinition = {
     // ── Attendance ──────────────────────────────────────────
     '/attendance/upload': {
       post: {
-        tags: ['Attendance'], summary: 'Upload .xlsx → parse, upsert period+records, R2 (ADMIN/HR)',
+        tags: ['Attendance'], summary: 'Upload .xlsx → parse, upsert period+records, R2',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -688,7 +710,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { period, records, filter }' }, 404: { description: 'PERIOD_NOT_FOUND' } },
       },
       delete: {
-        tags: ['Attendance'], summary: 'Delete period + cascade records (ADMIN/HR, YYYY-MM only)',
+        tags: ['Attendance'], summary: 'Delete period + cascade records (YYYY-MM only)',
         security: [{ bearerAuth: [] }],
         parameters: [
           { in: 'path', name: 'key', required: true, schema: { type: 'string' } },
@@ -753,7 +775,7 @@ const swaggerDefinition = {
     },
     '/attendance/manual-override': {
       post: {
-        tags: ['Attendance'], summary: 'Create manual check-in/out override (ADMIN/HR)',
+        tags: ['Attendance'], summary: 'Create manual check-in/out override',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -774,7 +796,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { override }' } },
       },
       delete: {
-        tags: ['Attendance'], summary: 'Revert override { empName, date } (ADMIN/HR, query or body)',
+        tags: ['Attendance'], summary: 'Revert override { empName, date } (query or body)',
         security: [{ bearerAuth: [] }],
         parameters: [
           { in: 'query', name: 'empName', schema: { type: 'string' } },
@@ -801,7 +823,7 @@ const swaggerDefinition = {
     },
     '/attendance/upload-logs/{id}': {
       delete: {
-        tags: ['Attendance'], summary: 'Delete upload log (ADMIN/HR)',
+        tags: ['Attendance'], summary: 'Delete upload log',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -811,7 +833,7 @@ const swaggerDefinition = {
     '/attendance/photo-checkin': {
       post: {
         tags: ['PhotoAttendance'], summary: 'Verify and record a selfie check-in or check-out with GPS',
-        description: 'Both CHECK_IN and CHECK_OUT require a selfie with exactly one face matching the saved employee profile photo. A match records APPROVED and updates attendance_records. ADMIN and HR can select an employee. Other accounts can only submit for their linked employee. Strict geofence settings apply. Rate limit 30/hour.',
+        description: 'Both CHECK_IN and CHECK_OUT require a selfie with exactly one face matching the saved employee profile photo. A match records APPROVED and updates attendance_records. Accounts with photoHistory.create can select an employee. Other accounts can only submit for their linked employee. Strict geofence settings apply. Rate limit 30/hour.',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -867,7 +889,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { checkin }' }, 404: { description: 'NOT_FOUND' } },
       },
       delete: {
-        tags: ['PhotoAttendance'], summary: 'Delete record (ADMIN/HR, R2 file retained)',
+        tags: ['PhotoAttendance'], summary: 'Delete record (R2 file retained)',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -875,7 +897,7 @@ const swaggerDefinition = {
     },
     '/attendance/photo-checkins/{id}/verify': {
       post: {
-        tags: ['PhotoAttendance'], summary: 'Admin verify APPROVED|REJECTED for legacy PENDING rows (ADMIN/HR)',
+        tags: ['PhotoAttendance'], summary: 'Admin verify APPROVED|REJECTED for legacy PENDING rows',
         description: 'Legacy endpoint: new submissions are auto-approved and no longer need verification. APPROVED auto-creates the YYYY-MM period + day row when missing (status follows xlsx rule: both sides Hadir/Valid, single side Data Tidak Lengkap), then sets checkIn/checkOut + override flag. REJECTED writes nothing to attendance tables.',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
@@ -905,7 +927,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { cards }' } },
       },
       post: {
-        tags: ['Cards'], summary: 'Upsert card { employeeId/empName, yellow, red, note } (ADMIN/HR)',
+        tags: ['Cards'], summary: 'Upsert card { employeeId/empName, yellow, red, note }',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: {
@@ -926,7 +948,7 @@ const swaggerDefinition = {
     },
     '/cards/{id}': {
       delete: {
-        tags: ['Cards'], summary: 'Delete card (ADMIN/HR)',
+        tags: ['Cards'], summary: 'Delete card',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -941,7 +963,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { settings }' } },
       },
       put: {
-        tags: ['Settings'], summary: 'Upsert settings (ADMIN/HR)',
+        tags: ['Settings'], summary: 'Upsert settings',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: {
@@ -966,7 +988,7 @@ const swaggerDefinition = {
     },
     '/settings/reset': {
       post: {
-        tags: ['Settings'], summary: 'Reset to DEFAULT_SETTINGS (ADMIN)',
+        tags: ['Settings'], summary: 'Reset to DEFAULT_SETTINGS',
         security: [{ bearerAuth: [] }],
         requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { companyId: { type: 'string' } } } } } },
         responses: { 200: { description: 'OK → { settings }' } },
@@ -974,7 +996,7 @@ const swaggerDefinition = {
     },
     '/settings/test-email': {
       post: {
-        tags: ['Settings'], summary: 'Send test email (ADMIN/HR). Body { to, companyId }',
+        tags: ['Settings'], summary: 'Send test email. Body { to, companyId }',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: { 'application/json': { schema: { type: 'object', properties: { to: { type: 'string' }, companyId: { type: 'string' } } } } },
@@ -999,7 +1021,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { departments }' } },
       },
       post: {
-        tags: ['Departments'], summary: 'Create department (ADMIN/HR)',
+        tags: ['Departments'], summary: 'Create department',
         security: [{ bearerAuth: [] }],
         requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { name: { type: 'string' }, companyId: { type: 'string' } } } } } },
         responses: { 201: { description: 'Created' } },
@@ -1013,14 +1035,14 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK' }, 404: { description: 'NOT_FOUND' } },
       },
       patch: {
-        tags: ['Departments'], summary: 'Update department (ADMIN/HR)',
+        tags: ['Departments'], summary: 'Update department',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { type: 'object' } } } },
         responses: { 200: { description: 'OK' } },
       },
       delete: {
-        tags: ['Departments'], summary: 'Delete department (ADMIN/HR)',
+        tags: ['Departments'], summary: 'Delete department',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1028,7 +1050,7 @@ const swaggerDefinition = {
     },
     '/departments/auto-seed': {
       post: {
-        tags: ['Departments'], summary: 'Auto-seed departments from attendance data (ADMIN/HR)',
+        tags: ['Departments'], summary: 'Auto-seed departments from attendance data',
         security: [{ bearerAuth: [] }],
         requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { companyId: { type: 'string' } } } } } },
         responses: { 200: { description: 'Seeded' } },
@@ -1042,7 +1064,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { contractTypes }' } },
       },
       post: {
-        tags: ['ContractTypes'], summary: 'Create contract type (ADMIN/HR)',
+        tags: ['ContractTypes'], summary: 'Create contract type',
         security: [{ bearerAuth: [] }],
         requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { name: { type: 'string' }, companyId: { type: 'string' } } } } } },
         responses: { 201: { description: 'Created' } },
@@ -1056,14 +1078,14 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK' }, 404: { description: 'NOT_FOUND' } },
       },
       patch: {
-        tags: ['ContractTypes'], summary: 'Update (ADMIN/HR)',
+        tags: ['ContractTypes'], summary: 'Update',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { type: 'object' } } } },
         responses: { 200: { description: 'OK' } },
       },
       delete: {
-        tags: ['ContractTypes'], summary: 'Delete (ADMIN/HR)',
+        tags: ['ContractTypes'], summary: 'Delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1078,7 +1100,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { positionAllowances }' } },
       },
       post: {
-        tags: ['PositionAllowances'], summary: 'Upsert { jobTitle, amount } (ADMIN/HR)',
+        tags: ['PositionAllowances'], summary: 'Upsert { jobTitle, amount }',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: { 'application/json': { schema: { type: 'object', properties: { jobTitle: { type: 'string' }, amount: { type: 'number' }, companyId: { type: 'string' } } } } },
@@ -1088,7 +1110,7 @@ const swaggerDefinition = {
     },
     '/position-allowances/{id}': {
       delete: {
-        tags: ['PositionAllowances'], summary: 'Delete (ADMIN/HR)',
+        tags: ['PositionAllowances'], summary: 'Delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1102,7 +1124,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { payrollComponents }' } },
       },
       post: {
-        tags: ['PayrollComponents'], summary: 'Create (ADMIN/HR)',
+        tags: ['PayrollComponents'], summary: 'Create',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: { 'application/json': { schema: { type: 'object', properties: { name: { type: 'string' }, type: { type: 'string' }, amount: { type: 'number' }, companyId: { type: 'string' } } } } },
@@ -1112,14 +1134,14 @@ const swaggerDefinition = {
     },
     '/payroll-components/{id}': {
       patch: {
-        tags: ['PayrollComponents'], summary: 'Update (ADMIN/HR)',
+        tags: ['PayrollComponents'], summary: 'Update',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { type: 'object' } } } },
         responses: { 200: { description: 'OK → { payrollComponent }' } },
       },
       delete: {
-        tags: ['PayrollComponents'], summary: 'Delete (ADMIN/HR)',
+        tags: ['PayrollComponents'], summary: 'Delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1148,7 +1170,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { settings }' } },
       },
       put: {
-        tags: ['THR'], summary: 'Upsert THR settings (ADMIN/HR)',
+        tags: ['THR'], summary: 'Upsert THR settings',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: {
@@ -1173,7 +1195,7 @@ const swaggerDefinition = {
     },
     '/thr/settings/reset': {
       post: {
-        tags: ['THR'], summary: 'Reset THR settings (ADMIN)',
+        tags: ['THR'], summary: 'Reset THR settings',
         security: [{ bearerAuth: [] }],
         requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { companyId: { type: 'string' } } } } } },
         responses: { 200: { description: 'OK → { settings }' } },
@@ -1199,7 +1221,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { adjustments }' } },
       },
       post: {
-        tags: ['THR'], summary: 'Upsert adjustment + audit log (ADMIN/HR)',
+        tags: ['THR'], summary: 'Upsert adjustment + audit log',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1221,7 +1243,7 @@ const swaggerDefinition = {
     },
     '/thr/adjustments/{year}/{employeeId}': {
       delete: {
-        tags: ['THR'], summary: 'Delete adjustment + audit log (ADMIN/HR)',
+        tags: ['THR'], summary: 'Delete adjustment + audit log',
         security: [{ bearerAuth: [] }],
         parameters: [
           { in: 'path', name: 'year', required: true, schema: { type: 'integer' } },
@@ -1239,7 +1261,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { payments }' } },
       },
       put: {
-        tags: ['THR'], summary: 'Update payment status + audit log (ADMIN/HR)',
+        tags: ['THR'], summary: 'Update payment status + audit log',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1284,7 +1306,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { masters }' } },
       },
       post: {
-        tags: ['KPI'], summary: 'Create master (ADMIN/HR)',
+        tags: ['KPI'], summary: 'Create master',
         security: [{ bearerAuth: [] }],
         requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/KpiMaster' } } } },
         responses: { 201: { description: 'Created → { master }' } },
@@ -1292,14 +1314,14 @@ const swaggerDefinition = {
     },
     '/kpi/masters/{id}': {
       patch: {
-        tags: ['KPI'], summary: 'Update master (ADMIN/HR)',
+        tags: ['KPI'], summary: 'Update master',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/KpiMaster' } } } },
         responses: { 200: { description: 'OK → { master }' } },
       },
       delete: {
-        tags: ['KPI'], summary: 'Delete master (ADMIN/HR)',
+        tags: ['KPI'], summary: 'Delete master',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1313,7 +1335,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { config }' } },
       },
       put: {
-        tags: ['KPI'], summary: 'Upsert config { veryGoodMin, goodMin, fairMin, labels } (ADMIN/HR)',
+        tags: ['KPI'], summary: 'Upsert config { veryGoodMin, goodMin, fairMin, labels }',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: {
@@ -1344,7 +1366,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { scores, filter }' }, 404: { description: 'PERIOD_NOT_FOUND' } },
       },
       post: {
-        tags: ['KPI'], summary: 'Upsert score (ADMIN/HR, period must exist)',
+        tags: ['KPI'], summary: 'Upsert score (period must exist)',
         security: [{ bearerAuth: [] }],
         requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/KpiScore' } } } },
         responses: { 200: { description: 'OK → { score }' }, 404: { description: 'PERIOD_NOT_FOUND' } },
@@ -1352,7 +1374,7 @@ const swaggerDefinition = {
     },
     '/kpi/scores/batch': {
       post: {
-        tags: ['KPI'], summary: 'Batch upsert { scores[] } (ADMIN/HR)',
+        tags: ['KPI'], summary: 'Batch upsert { scores[] }',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1370,7 +1392,7 @@ const swaggerDefinition = {
     },
     '/kpi/scores/custom': {
       post: {
-        tags: ['KPI'], summary: 'Upsert custom metric (isCustom=true, ADMIN/HR)',
+        tags: ['KPI'], summary: 'Upsert custom metric (isCustom=true)',
         security: [{ bearerAuth: [] }],
         requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/KpiScore' } } } },
         responses: { 200: { description: 'OK → { score }' } },
@@ -1378,7 +1400,7 @@ const swaggerDefinition = {
     },
     '/kpi/scores/{employeeId}/{periodKey}/{kpiId}': {
       delete: {
-        tags: ['KPI'], summary: 'Delete score (ADMIN/HR)',
+        tags: ['KPI'], summary: 'Delete score',
         security: [{ bearerAuth: [] }],
         parameters: [
           { in: 'path', name: 'employeeId', required: true, schema: { type: 'string' } },
@@ -1408,7 +1430,7 @@ const swaggerDefinition = {
     },
     '/kpi/assigned': {
       post: {
-        tags: ['KPI'], summary: 'Assign placeholder (ADMIN/HR — use /scores/batch)',
+        tags: ['KPI'], summary: 'Assign placeholder (use /scores/batch)',
         security: [{ bearerAuth: [] }],
         requestBody: { content: { 'application/json': { schema: { type: 'object' } } } },
         responses: { 200: { description: 'OK → { message, assigned }' } },
@@ -1430,7 +1452,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { disciplines, filter }' } },
       },
       post: {
-        tags: ['Discipline'], summary: 'Create (ADMIN/HR, date* + violationType*)',
+        tags: ['Discipline'], summary: 'Create (date* + violationType*)',
         security: [{ bearerAuth: [] }],
         requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/Discipline' } } } },
         responses: { 201: { description: 'Created → { discipline }' } },
@@ -1444,14 +1466,14 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { discipline }' }, 404: { description: 'NOT_FOUND' } },
       },
       patch: {
-        tags: ['Discipline'], summary: 'Update (ADMIN/HR)',
+        tags: ['Discipline'], summary: 'Update',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Discipline' } } } },
         responses: { 200: { description: 'OK → { discipline }' } },
       },
       delete: {
-        tags: ['Discipline'], summary: 'Delete (ADMIN/HR)',
+        tags: ['Discipline'], summary: 'Delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1512,14 +1534,14 @@ const swaggerDefinition = {
     },
     '/leave/{id}': {
       patch: {
-        tags: ['Leave'], summary: 'Update (ADMIN, e.g. status approve/reject)',
+        tags: ['Leave'], summary: 'Update (e.g. status approve/reject)',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Leave' } } } },
         responses: { 200: { description: 'OK → { leave }' }, 409: { description: 'Pengajuan sudah diproses' } },
       },
       delete: {
-        tags: ['Leave'], summary: 'Delete (ADMIN)',
+        tags: ['Leave'], summary: 'Delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1563,7 +1585,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { transactions, filter }' } },
       },
       post: {
-        tags: ['Points'], summary: 'Create transaction (ADMIN/HR, employeeId*/type*/point*)',
+        tags: ['Points'], summary: 'Create transaction (employeeId*/type*/point*)',
         security: [{ bearerAuth: [] }],
         requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/PointTransaction' } } } },
         responses: { 201: { description: 'Created → { transaction }' } },
@@ -1571,14 +1593,14 @@ const swaggerDefinition = {
     },
     '/points/transactions/{id}': {
       patch: {
-        tags: ['Points'], summary: 'Update transaction (ADMIN/HR)',
+        tags: ['Points'], summary: 'Update transaction',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/PointTransaction' } } } },
         responses: { 200: { description: 'OK → { transaction }' } },
       },
       delete: {
-        tags: ['Points'], summary: 'Delete transaction (ADMIN/HR)',
+        tags: ['Points'], summary: 'Delete transaction',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1628,7 +1650,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { evaluations }' } },
       },
       post: {
-        tags: ['Evaluations'], summary: 'Create/update (ADMIN/HR/MANAGER)',
+        tags: ['Evaluations'], summary: 'Create evaluation',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: {
@@ -1659,7 +1681,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { evaluation }' }, 404: { description: 'NOT_FOUND' } },
       },
       delete: {
-        tags: ['Evaluations'], summary: 'Delete (ADMIN/HR)',
+        tags: ['Evaluations'], summary: 'Delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1674,7 +1696,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { sops }' } },
       },
       post: {
-        tags: ['SOP'], summary: 'Create SOP (ADMIN/HR)',
+        tags: ['SOP'], summary: 'Create SOP',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: {
@@ -1700,14 +1722,14 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { sop }' }, 404: { description: 'NOT_FOUND' } },
       },
       patch: {
-        tags: ['SOP'], summary: 'Update (ADMIN/HR)',
+        tags: ['SOP'], summary: 'Update',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         requestBody: { content: { 'application/json': { schema: { type: 'object' } } } },
         responses: { 200: { description: 'OK → { sop }' } },
       },
       delete: {
-        tags: ['SOP'], summary: 'Delete (ADMIN/HR)',
+        tags: ['SOP'], summary: 'Delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1721,7 +1743,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { regulations }' } },
       },
       put: {
-        tags: ['Regulations'], summary: 'Upsert per-company HTML (ADMIN/HR)',
+        tags: ['Regulations'], summary: 'Upsert per-company HTML',
         security: [{ bearerAuth: [] }],
         requestBody: {
           content: {
@@ -1738,7 +1760,7 @@ const swaggerDefinition = {
     },
     '/regulations/{id}': {
       delete: {
-        tags: ['Regulations'], summary: 'Delete (ADMIN/HR)',
+        tags: ['Regulations'], summary: 'Delete',
         security: [{ bearerAuth: [] }],
         parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
         responses: { 200: { description: 'Deleted' } },
@@ -1800,7 +1822,7 @@ const swaggerDefinition = {
     },
     '/backup/import': {
       post: {
-        tags: ['Backup'], summary: 'Transactional upsert of export payload (ADMIN)',
+        tags: ['Backup'], summary: 'Transactional upsert of export payload',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,

@@ -9,6 +9,7 @@ const schema = 'sua_web_' + require('crypto').randomBytes(6).toString('hex');
 process.env.DATABASE_URL = 'mysql://root@127.0.0.1:' + port + '/' + schema;
 Object.assign(process.env, { JWT_SECRET: 'fixture', PAYROLL_REVIEWERS: 'C:hr', PAYROLL_FINANCE: 'C:fin' });
 const db = require(process.cwd() + '/src/models');
+    if(db.sequelize.config.database!==schema || +db.sequelize.config.port!==port || db.sequelize.config.host!=="127.0.0.1")throw Error("Unisolated test database");
 const app = express();
 app.use(express.json(), require(process.cwd() + '/src/modules/payroll/payroll.routes'));
 const base = 'http://127.0.0.1:34828/';
@@ -22,6 +23,7 @@ const base = 'http://127.0.0.1:34828/';
   let browser;
   try {
     for (const model of [
+      db.RolePermission,
       db.Company,
       db.Employee,
       db.User,
@@ -59,9 +61,10 @@ const base = 'http://127.0.0.1:34828/';
       p.setDefaultTimeout(4500);
       p.on('pageerror', (e) => console.error(e.message));
       const user = { id, username: id, role, activeCompanyId: 'C', displayName: 'Uji' };
+      user.permissions=await require('../src/modules/access/policy').policy(user);
       const token = jwt.sign({ sub: id, role, companyId: 'C' }, 'fixture');
       await p.addInitScript(
-        (user) => localStorage.setItem('attendance-auth', JSON.stringify({ token: 'mock-test', user })),
+        (user) => localStorage.setItem('attendance-auth', JSON.stringify({ token: 'browser-fixture', user })),
         user,
       );
       await p.route('**/*', async (route) => {

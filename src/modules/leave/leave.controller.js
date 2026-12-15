@@ -3,7 +3,7 @@ const db = require('../../models');
 const { uploadToR2 } = require('../../utils/r2Upload');
 
 function scope(req, employeeId) {
-  const self = req.user.role !== 'ADMIN';
+  const self = !!req.selfOnly;
   const companyId = req.query.companyId || req.body?.companyId || req.user.companyId;
   return getStaffReadScope(req, companyId, employeeId, self);
 }
@@ -32,7 +32,7 @@ exports.list = async (req, res, next) => {
 
 exports.create = async (req, res, next) => {
   try {
-    const admin = req.user.role === 'ADMIN';
+    const admin = !req.selfOnly;
     const { employeeId, companyId } = await scope(req, req.body.employeeId);
     const { type, startDate, endDate } = req.body;
     const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
@@ -48,7 +48,7 @@ exports.create = async (req, res, next) => {
       attachment = await uploadToR2(req.file.buffer, key, req.file.mimetype);
       if (!attachment) throw new Error('Lampiran gagal diunggah');
     }
-    const status = admin ? (req.body.status || 'PENDING') : type === 'SAKIT' ? 'APPROVED' : 'PENDING';
+    const status = admin ? (req.can('leave','approve') && req.body.status || 'PENDING') : type === 'SAKIT' ? 'APPROVED' : 'PENDING';
     const leave = await db.LeaveRecord.create({
       companyId, employeeId, employeeName: employee.fullName, type, startDate, endDate, totalDays,
       paidType: admin && req.body.paidType === 'UNPAID' ? 'UNPAID' : 'PAID', reason, attachment, status,
@@ -62,6 +62,7 @@ exports.update = async (req, res, next) => {
     const { companyId } = await scope(req);
     const where = { id: req.params.id, companyId };
     const { status } = req.body;
+    if (status !== undefined && !req.can('leave','approve')) return res.status(403).json({ok:false,error:{message:'Tidak dapat mengubah status'}});
     if (status && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
       return res.status(400).json({ ok: false, error: { code: 'INVALID_STATUS', message: 'Status tidak valid' } });
     }

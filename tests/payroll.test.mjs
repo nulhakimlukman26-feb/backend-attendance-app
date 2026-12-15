@@ -200,13 +200,15 @@ describe.skipIf(!process.env.SUA_TEST_PORT)('MySQL isolated', () => {
       PAYROLL_FINANCE: 'C:fin',
     });
     const db = require('../src/models');
+    if(db.sequelize.config.database!==schema || +db.sequelize.config.port!==port || db.sequelize.config.host!=="127.0.0.1")throw Error("Unisolated test database");
     const request = require('supertest'),
       jwt = require('jsonwebtoken');
     const app = require('express')();
     app.use(require('express').json(), require('../src/modules/payroll/payroll.routes'));
     try {
       for (const model of [
-        db.Company,
+        db.RolePermission,
+      db.Company,
         db.Employee,
         db.User,
         db.AttendancePeriod,

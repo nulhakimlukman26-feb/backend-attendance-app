@@ -1,5 +1,8 @@
 # FRONTEND GUIDANCE — Implementing Every API
 
+> **Role access update** — The permissions returned by login and GET /auth/me supersede the fixed role examples below. Use user.permissions[feature] for action checks. SUPER_ADMIN has full feature access and owns GET /role-permissions and PUT /role-permissions/{role}. Send the complete permissions map and revision from GET. Reload on 409. See RBAC.md in the backend for setup and payroll implications.
+
+
 Backend: Express + MySQL (`/api/v1`). Interactive reference: `http://localhost:3000/api-docs`
 (raw JSON: `/api-docs.json`, spec source: `src/config/swagger.js`).
 

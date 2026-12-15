@@ -60,6 +60,11 @@ exports.list = async (req, res, next) => {
     const companyId = req.query.companyId || req.user.companyId || req.companyId;
     const where = {};
     if (companyId) where.companyId = companyId;
+    if(req.selfOnly){
+      if(!req.user.employeeId || !req.user.companyId)return res.json({ok:true,data:{employees:[]}});
+      where.id=req.user.employeeId;
+      where.companyId=req.user.companyId;
+    }
     if (req.query.status) where.employmentStatus = req.query.status;
     if (req.query.department) where.department = req.query.department;
     if (req.query.q) {
@@ -67,7 +72,7 @@ exports.list = async (req, res, next) => {
       where[Op.or] = [{ fullName: { [Op.like]: q } }, { id: { [Op.like]: q } }, { email: { [Op.like]: q } }];
     }
     const { page, limit, offset } = parsePagination(req.query);
-    const { count, rows } = await db.Employee.findAndCountAll({ where, distinct: true, order:[['full_name','ASC'], ['id','ASC']], limit, offset, include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }] });
+    const { count, rows } = await db.Employee.findAndCountAll({ where, distinct: true, order:[['full_name','ASC'], ['id','ASC']], limit, offset, ...(req.selfOnly ? {attributes:['id','companyId','fullName','department','jobTitle','employmentStatus','joinDate','wfhEnabled','shift']} : {include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }]}) });
     res.json({ ok:true, data:{ employees: rows }, meta: paginationMeta(count, page, limit) });
   } catch(e){ next(e); }
 };

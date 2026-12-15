@@ -7,6 +7,11 @@ const jwt = require('jsonwebtoken');
 process.env.JWT_SECRET = 'leave-test-secret';
 const app = require('../src/app')();
 const db = require('../src/models');
+beforeEach(()=>{
+  vi.spyOn(db.User,'findOne').mockImplementation(async ({where})=>({...where, activeCompanyId:'co'}));
+  vi.spyOn(db.RolePermission,'findByPk').mockResolvedValue(null);
+});
+
 const url = '/api/v1/leave';
 const auth = role => ({ Authorization: 'Bearer ' + jwt.sign({ sub: 'u', role, companyId: 'co' }, process.env.JWT_SECRET) });
 const data = { type: 'CUTI', startDate: '2026-12-20', endDate: '2026-12-21', reason: 'Keluarga' };
