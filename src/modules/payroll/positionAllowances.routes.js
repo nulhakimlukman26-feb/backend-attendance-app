@@ -1,8 +1,8 @@
 const express = require('express');
 const ctrl = require('./positionAllowances.controller');
-const { authenticate, permit } = require('../../middleware/auth');
+const { authenticate, authorize } = require('../../middleware/auth');
 const router = express.Router();
-router.get('/', authenticate, permit('tunjanganJabatan', 'view'), ctrl.list);
-router.post('/', authenticate, permit('tunjanganJabatan', 'update'), ctrl.upsert);
-router.delete('/:id', authenticate, permit('tunjanganJabatan', 'delete'), ctrl.remove);
+router.get('/', authenticate, ctrl.list);
+router.post('/', authenticate, authorize('ADMIN','HR'), ctrl.upsert);
+router.delete('/:id', authenticate, authorize('ADMIN','HR'), ctrl.remove);
 module.exports = router;

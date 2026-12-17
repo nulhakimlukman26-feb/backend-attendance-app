@@ -33,12 +33,12 @@ exports.listScores = async(req,res,next)=>{
     } else if (!filter.isEmpty) {
       if (filter.type === 'MONTH') {
         // Validate period exists, return 404 PERIOD_NOT_FOUND if missing (frontend handles empty via month-picker--empty)
-        const exists = req.selfOnly || await db.AttendancePeriod.findOne({ where:{ companyId, key: filter.monthKey }});
+        const exists = req.user.role === 'STAFF' || await db.AttendancePeriod.findOne({ where:{ companyId, key: filter.monthKey }});
         if(!exists) return res.status(404).json({ ok:false, error:{ code:'PERIOD_NOT_FOUND', message:`Periode ${filter.monthKey} tidak ditemukan` }});
         where.periodKey = filter.monthKey;
       } else if (filter.type === 'DAY') {
         const monthKey = filter.monthKey;
-        const exists = req.selfOnly || await db.AttendancePeriod.findOne({ where:{ companyId, key: monthKey }});
+        const exists = req.user.role === 'STAFF' || await db.AttendancePeriod.findOne({ where:{ companyId, key: monthKey }});
         if(!exists) return res.status(404).json({ ok:false, error:{ code:'PERIOD_NOT_FOUND', message:`Periode ${monthKey} tidak ditemukan` }});
         where.periodKey = monthKey; // KPI scores are monthly granularity, map DAY -> month
       } else if (filter.type === 'YEAR') {
@@ -118,16 +118,7 @@ exports.createCustom = async(req,res,next)=>{
       if (parsed.type === 'DAY') periodKey = parsed.monthKey;
     }
     if (periodKey && !/^\d{4}-\d{2}$/.test(periodKey)) return res.status(400).json({ok:false,error:{code:'VALIDATION_ERROR', message:'periodKey must be YYYY-MM'}});
-    const data = { companyId, employeeId, periodKey, kpiId, actualValue, scorePoin, isCustom:true, customMeta };
-    let score;
-    if (req.can('kpiEvaluations', 'update')) [score] = await db.KpiScore.upsert(data);
-    else {
-      try { score = await db.KpiScore.create(data); }
-      catch (err) {
-        if (err.name === 'SequelizeUniqueConstraintError') return res.status(403).json({ok:false,error:{code:'FORBIDDEN'}});
-        throw err;
-      }
-    }
+    const [score]=await db.KpiScore.upsert({ companyId, employeeId, periodKey, kpiId, actualValue, scorePoin, isCustom:true, customMeta }); 
     res.json({ok:true,data:{score}});
   }catch(e){next(e);} 
 };

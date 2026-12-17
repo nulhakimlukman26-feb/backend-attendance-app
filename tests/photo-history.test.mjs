@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -15,11 +15,6 @@ process.env.R2_BUCKET = 'fixture-bucket';
 
 const createApp = require('../src/app');
 const db = require('../src/models');
-beforeEach(()=>{
-  vi.spyOn(db.User,'findOne').mockImplementation(async ({where})=>({...where, activeCompanyId:'FIXTURE'}));
-  vi.spyOn(db.RolePermission,'findByPk').mockResolvedValue(null);
-});
-
 const faceVerification = require('../src/utils/attendanceFaceVerification');
 const routes = createApp();
 const photo = {

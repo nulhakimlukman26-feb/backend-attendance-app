@@ -60,11 +60,6 @@ exports.list = async (req, res, next) => {
     const companyId = req.query.companyId || req.user.companyId || req.companyId;
     const where = {};
     if (companyId) where.companyId = companyId;
-    if(req.selfOnly){
-      if(!req.user.employeeId || !req.user.companyId)return res.json({ok:true,data:{employees:[]}});
-      where.id=req.user.employeeId;
-      where.companyId=req.user.companyId;
-    }
     if (req.query.status) where.employmentStatus = req.query.status;
     if (req.query.department) where.department = req.query.department;
     if (req.query.q) {
@@ -72,7 +67,7 @@ exports.list = async (req, res, next) => {
       where[Op.or] = [{ fullName: { [Op.like]: q } }, { id: { [Op.like]: q } }, { email: { [Op.like]: q } }];
     }
     const { page, limit, offset } = parsePagination(req.query);
-    const { count, rows } = await db.Employee.findAndCountAll({ where, distinct: true, order:[['full_name','ASC'], ['id','ASC']], limit, offset, ...(req.selfOnly ? {attributes:['id','companyId','fullName','department','jobTitle','employmentStatus','joinDate','wfhEnabled','shift']} : {include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }]}) });
+    const { count, rows } = await db.Employee.findAndCountAll({ where, distinct: true, order:[['full_name','ASC'], ['id','ASC']], limit, offset, include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }] });
     res.json({ ok:true, data:{ employees: rows }, meta: paginationMeta(count, page, limit) });
   } catch(e){ next(e); }
 };
@@ -183,20 +178,17 @@ exports.importXlsx = async (req, res, next) => {
 exports.getOne = async (req, res, next) => {
   try {
     const emp = await db.Employee.findByPk(req.params.id, { include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }] });
-    if (!emp || emp.id!==req.params.id || emp.companyId!==req.user.companyId) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
+    if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
     res.json({ ok:true, data:{ employee: emp }});
   } catch(e){ next(e); }
 };
 
 exports.update = async (req, res, next) => {
   try {
-    if ((req.body.id && req.body.id!==req.params.id) || (req.body.employeeId && req.body.employeeId!==req.params.id) ||
-        (req.body.companyId && req.body.companyId!==req.user.companyId))
-      return res.status(422).json({ok:false,error:{message:'ID karyawan atau perusahaan berbeda'}});
     const payrollComponents = Array.isArray(req.body.payrollComponents) ? req.body.payrollComponents : null;
     const emp = await db.sequelize.transaction(async transaction => {
       const employee = await db.Employee.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
-      if (!employee || employee.id!==req.params.id || employee.companyId!==req.user.companyId) return null;
+      if (!employee) return null;
       await employee.update(employeeFields(req.body), { transaction });
       if (payrollComponents) {
         await db.EmployeePayrollComponent.destroy({ where: { employeeId: employee.id }, transaction });
@@ -207,7 +199,7 @@ exports.update = async (req, res, next) => {
       }
       return employee;
     });
-    if (!emp || emp.id!==req.params.id || emp.companyId!==req.user.companyId) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
+    if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
     res.json({ ok:true, data:{ employee: emp }});
   } catch(e){ next(e); }
 };

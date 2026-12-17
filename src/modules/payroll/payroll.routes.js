@@ -1,11 +1,14 @@
-const router = require('express').Router();
-const { authenticate } = require('../../middleware/auth');
+const express = require('express');
 const ctrl = require('./payroll.controller');
-router.use(authenticate);
-router.get('/access', ctrl.access);
-router.get('/review', ctrl.review);
-for (const action of ['calculate', 'approve', 'payments', 'print']) router.post('/' + action, ctrl[action]);
-router.use((req, res) =>
-  res.status(410).json({ ok: false, error: { message: 'Gunakan /payroll/review. Arsip lama dikarantina.' } }),
-);
+const { authenticate, authorize } = require('../../middleware/auth');
+const router = express.Router();
+
+router.post('/calculate', authenticate, ctrl.calculate);
+router.post('/snapshots', authenticate, authorize('ADMIN','HR'), ctrl.createSnapshot);
+router.get('/snapshots', authenticate, ctrl.listSnapshots);
+router.get('/snapshots/:periodKey/:employeeId', authenticate, ctrl.getSnapshot);
+router.post('/archive', authenticate, authorize('ADMIN','HR'), ctrl.archivePayslip);
+router.get('/archives', authenticate, ctrl.listArchives);
+router.delete('/archives/:id', authenticate, authorize('ADMIN'), ctrl.deleteArchive);
+
 module.exports = router;

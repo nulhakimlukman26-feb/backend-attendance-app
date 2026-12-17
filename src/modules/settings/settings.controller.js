@@ -80,7 +80,7 @@ const DEFAULT_SETTINGS = {
   pointResetDay: 1,
   pointResetEnabled: true,
   // Notification From + SMTP per-company — empty means fallback to companyEmail / ENV
-  notificationFromEmail: null,
+  notificationFromEmail: '',
   notificationFromName: '',
   smtpHost: '',
   smtpPort: 587,
@@ -93,8 +93,13 @@ exports.get = async (req, res, next) => {
   try {
     const companyId = req.query.companyId || req.user.companyId || req.headers['x-company-id'];
     if (!companyId) return res.status(400).json({ ok:false, error:{code:'VALIDATION_ERROR', message:'companyId wajib'}});
-    const setting = await db.AppSetting.findOne({ where:{ companyId }});
-    const merged = { ...DEFAULT_SETTINGS, ...setting?.toJSON(), companyId };
+    let setting = await db.AppSetting.findOne({ where:{ companyId }});
+    if (!setting) {
+      // auto-create with defaults
+      setting = await db.AppSetting.create({ companyId, ...DEFAULT_SETTINGS });
+    }
+    // Merge defaults for missing fields
+    const merged = { ...DEFAULT_SETTINGS, ...setting.toJSON() };
     const sanitized = sanitizeSettingsForResponse(merged);
     res.json({ ok:true, data:{ settings: sanitized }});
   } catch(e){ next(e); }
@@ -133,7 +138,6 @@ exports.upsert = async (req, res, next) => {
       payload[key] = req.body[key];
     }
 
-    if (payload.notificationFromEmail === '') payload.notificationFromEmail = null;
     let setting = await db.AppSetting.findOne({ where:{ companyId }});
     if (!setting) {
       const createData = { companyId, ...DEFAULT_SETTINGS, ...payload };

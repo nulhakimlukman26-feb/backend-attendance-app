@@ -248,9 +248,9 @@ function photoExt(mimetype) {
   return 'jpg';
 }
 
-// Only delegated photo creation can select another employee.
+// ADMIN and HR may select an employee. Other accounts use their linked employee.
 async function resolveSubmitEmployee(req, res) {
-  if (req.can('photoHistory','create')) {
+  if (['ADMIN', 'HR'].includes(req.user.role)) {
     if (req.body.employeeId) return String(req.body.employeeId);
     const me = await db.User.findByPk(req.user.sub, { attributes: ['employeeId'] });
     if (me && me.employeeId) return me.employeeId;
@@ -444,8 +444,8 @@ exports.list = async (req, res, next) => {
       if (dateFrom) where.date[Op.gte] = dateFrom;
       if (dateTo) where.date[Op.lte] = dateTo;
     }
-    // Self-service requests remain bound to the account link.
-    if (req.selfOnly || !req.can('photoHistory')) {
+    // Only ADMIN and HR can read another employee's submissions.
+    if (!['ADMIN', 'HR'].includes(req.user.role)) {
       const me = await db.User.findByPk(req.user.sub, { attributes: ['employeeId'] });
       if (!me?.employeeId || (where.employeeId && String(where.employeeId) !== String(me.employeeId))) {
         const { page, limit } = parsePagination(req.query);
@@ -474,7 +474,7 @@ exports.getOne = async (req, res, next) => {
       include: [{ model: db.Employee, as: 'employee', attributes: ['id', 'fullName', 'department', 'jobTitle', 'email'] }],
     });
     if (!rec) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Data absensi foto tidak ditemukan' } });
-    if (req.selfOnly || !req.can('photoHistory')) {
+    if (!['ADMIN', 'HR'].includes(req.user.role)) {
       const me = await db.User.findByPk(req.user.sub, { attributes: ['employeeId'] });
       if (!me || String(me.employeeId) !== String(rec.employeeId)) {
         return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Akses ditolak' } });

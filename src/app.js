@@ -38,7 +38,6 @@ function createApp() {
 
   // Mount routes
   app.use('/api/v1/auth', require('./modules/auth/auth.routes'));
-  app.use('/api/v1/role-permissions', require('./modules/access/access.routes'));
   app.use('/api/v1/users', require('./modules/users/users.routes'));
   app.use('/api/v1/companies', require('./modules/companies/companies.routes'));
   app.use('/api/v1/employees', require('./modules/employees/employees.routes'));

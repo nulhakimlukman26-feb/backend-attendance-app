@@ -3,7 +3,7 @@ const { uploadToR2 } = require('../../utils/r2Upload');
 
 exports.list = async (req, res, next) => {
   try {
-    const companies = await db.Company.findAll({ ...(!req.can('company') && {where:{id:req.user.companyId||null}, attributes:['id','name']}), order: [['created_at','ASC']] });
+    const companies = await db.Company.findAll({ order: [['created_at','ASC']] });
     res.json({ ok:true, data:{ companies }});
   } catch(e){ next(e); }
 };

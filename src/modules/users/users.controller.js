@@ -4,15 +4,6 @@ const { hashPassword } = require('../../utils/hash');
 const { parsePagination, paginationMeta } = require('../../utils/pagination');
 const { sanitizeUser } = require('../auth/auth.service');
 
-const {policy}=require('../access/policy');
-// Account administrators cannot grant or take control of a more privileged role.
-async function manageable(req,target){
- if(req.user.role==='SUPER_ADMIN')return true;
- if(target.role==='SUPER_ADMIN')return false;
- const rights=await policy(target);
- return Object.entries(rights).every(([key,actions])=>actions.every(a=>req.can(key,a)));
-}
-function forbidden(res){return res.status(403).json({ok:false,error:{code:'FORBIDDEN',message:'Tidak dapat mengelola akun atau peran ini'}});}
 const USER_INCLUDE = (models) => {
   const include = [];
   if (models.Company) {
@@ -130,7 +121,6 @@ exports.getOne = async (req, res, next) => {
 exports.create = async (req, res, next) => {
   try {
     const { username, password, email, displayName, role, activeCompanyId, employeeId } = req.body;
-    if(!await manageable(req,{role:role||'STAFF'}))return forbidden(res);
 
     const link = await resolveEmployeeLink(req, res, { employeeId, email });
     if (!link) return; // response already sent
@@ -172,13 +162,9 @@ exports.create = async (req, res, next) => {
 exports.update = async (req, res, next) => {
   try {
     const user = await db.User.findByPk(req.params.id);
-    if(user && !await manageable(req,user))return forbidden(res);
     if (!user) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'User tidak ditemukan' } });
 
     const { displayName, email, role, activeCompanyId, employeeId, password } = req.body;
-    if(role && role!==user.role && (user.id===req.user.sub || !await manageable(req,{role})))return forbidden(res);
-    if(password!==undefined && !req.can('userAccounts','resetPassword'))return forbidden(res);
-    if(req.user.role!=='SUPER_ADMIN' && (activeCompanyId!==undefined || employeeId!==undefined))return forbidden(res);
 
     // Re-link to another employee (email is re-validated against the new record).
     if (employeeId !== undefined && employeeId !== user.employeeId) {
@@ -254,7 +240,6 @@ exports.update = async (req, res, next) => {
 exports.remove = async (req, res, next) => {
   try {
     const user = await db.User.findByPk(req.params.id);
-    if(user && !await manageable(req,user))return forbidden(res);
     if (!user) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'User tidak ditemukan' } });
     if (user.id === req.user.sub) {
       return res.status(400).json({ ok: false, error: { code: 'CANNOT_DELETE_SELF', message: 'Tidak dapat menghapus akun sendiri' } });
@@ -274,7 +259,6 @@ exports.remove = async (req, res, next) => {
 exports.resetPassword = async (req, res, next) => {
   try {
     const user = await db.User.findByPk(req.params.id);
-    if(user && !await manageable(req,user))return forbidden(res);
     if (!user) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'User tidak ditemukan' } });
     user.passwordHash = await hashPassword(req.body.newPassword);
     await user.save();

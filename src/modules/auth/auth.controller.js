@@ -1,5 +1,4 @@
 const authService = require('./auth.service');
-const {policy}=require('../access/policy');
 const db = require('../../models');
 const { hashPassword, comparePassword } = require('../../utils/hash');
 
@@ -33,7 +32,7 @@ exports.login = async (req, res, next) => {
       maxAge: 7*24*60*60*1000,
       path: '/',
     });
-    res.json({ ok:true, data:{ accessToken, user:{...user,permissions:await policy(user)} }});
+    res.json({ ok:true, data:{ accessToken, user }});
   } catch(e){ next(e); }
 };
 
@@ -60,7 +59,7 @@ exports.me = async (req, res, next) => {
   try {
     const user = await db.User.findByPk(req.user.sub, { attributes:{exclude:['passwordHash']}});
     if (!user) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND', message:'User tidak ditemukan'}});
-    res.json({ ok:true, data:{ user:{...user.toJSON(),permissions:req.permissions} }});
+    res.json({ ok:true, data:{ user }});
   } catch(e){ next(e); }
 };
 
