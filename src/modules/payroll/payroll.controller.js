@@ -293,11 +293,11 @@ exports.archivePayslip = write(async (req, state) => {
     ...pay,
     slipNumber,
     rosterHash,
-    companyAddress: settings.companyAddress,
+    companyAddress: settings.companyAddress?.trim() || state.company.address,
     companyName: settings.companyName || state.company.name,
     companyLogo: settings.companyLogo,
     companyEmail: settings.companyEmail,
-    companyPhone: settings.companyPhone,
+    companyPhone: settings.companyPhone?.trim() || state.company.phone,
   };
   const archive = await db.PayslipArchive.create(
     {
@@ -329,8 +329,24 @@ exports.listArchives = handler(async (req, companyId) => {
     employeeId = user.employeeId;
   }
   const { archives, orders } = await periodState(where);
+  const visibleArchives = archives.filter((a) => !employeeId || a.employeeId === employeeId);
+  const needsCompanyContact = (archive) =>
+    !archive.payload?.companyAddress?.trim() || !archive.payload?.companyPhone?.trim();
+  let companyContact;
+  if (visibleArchives.some(needsCompanyContact)) {
+    const [settings, company] = await Promise.all([
+      db.AppSetting.findOne({ where: { companyId }, attributes: ['companyAddress', 'companyPhone'] }),
+      db.Company.findByPk(companyId, { attributes: ['address', 'phone'] }),
+    ]);
+    companyContact = {
+      address: settings?.companyAddress?.trim() || company?.address,
+      phone: settings?.companyPhone?.trim() || company?.phone,
+    };
+  }
   return {
-    archives: archives.filter((a) => !employeeId || a.employeeId === employeeId),
+    archives: visibleArchives.map((archive) =>
+      needsCompanyContact(archive) ? { ...archive, companyContact } : archive,
+    ),
     orders: admin && where.periodKey ? orders : null,
   };
 });
