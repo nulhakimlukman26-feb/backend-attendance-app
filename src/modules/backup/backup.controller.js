@@ -2,11 +2,12 @@ const db = require('../../models');
 
 exports.exportData = async(req,res,next)=>{
   try{
-    const companyId=req.query.companyId||req.user.companyId;
+    const companyId=req.user.companyId;
+    if (!companyId || (req.query.companyId && req.query.companyId !== companyId)) return res.sendStatus(403);
     const where={}; if(companyId) where.companyId=companyId;
     const [
       companies, employees, appSettings, periods, records, uploadLogs, cards,
-      payrollSnapshots, payslipArchives, thrSettings, thrAdjustments, thrPayments, thrAuditLogs,
+      payrollSnapshots, payslipArchives, payrollActions, thrSettings, thrAdjustments, thrPayments, thrAuditLogs,
       kpiMasters, kpiConfigs, kpiScores, disciplines, leaves, pointTxs, evaluations, sops, regulations,
       departments, contractTypes, positionAllowances, payrollComponents, manualOverrides
     ] = await Promise.all([
@@ -17,8 +18,9 @@ exports.exportData = async(req,res,next)=>{
       db.AttendanceRecord.findAll({where}),
       db.UploadLog.findAll({where}),
       db.EmployeeCard.findAll({where}),
-      db.PayrollSnapshot.findAll({where}),
-      db.PayslipArchive.findAll({where}),
+      req.user.role==='ADMIN' ? db.PayrollSnapshot.findAll({where}) : [],
+      req.user.role==='ADMIN' ? db.PayslipArchive.findAll({where}) : [],
+      req.user.role==='ADMIN' ? db.PayrollAction.findAll({where}) : [],
       db.ThrSetting.findAll({where}),
       db.ThrAdjustment.findAll({where}),
       db.ThrPayment.findAll({where}),
@@ -45,7 +47,7 @@ exports.exportData = async(req,res,next)=>{
       companyId,
       data: {
         companies, employees, appSettings, periods, records, uploadLogs, cards,
-        payrollSnapshots, payslipArchives, thrSettings, thrAdjustments, thrPayments, thrAuditLogs,
+        payrollSnapshots, payslipArchives, payrollActions, thrSettings, thrAdjustments, thrPayments, thrAuditLogs,
         kpiMasters, kpiConfigs, kpiScores, disciplines, leaves, pointTxs, evaluations, sops, regulations,
         departments, contractTypes, positionAllowances, payrollComponents, manualOverrides,
       }
@@ -70,8 +72,8 @@ exports.importData = async(req,res,next)=>{
     if(data.records) await upsert(db.AttendanceRecord, data.records);
     if(data.uploadLogs) await db.UploadLog.bulkCreate(data.uploadLogs, { ignoreDuplicates:true, transaction:t });
     if(data.cards) await upsert(db.EmployeeCard, data.cards);
-    if(data.payrollSnapshots) await upsert(db.PayrollSnapshot, data.payrollSnapshots);
-    if(data.payslipArchives) await upsert(db.PayslipArchive, data.payslipArchives);
+    // Never overwrite finalized payroll or restore editable drafts from a general backup.
+
     if(data.thrSettings) await upsert(db.ThrSetting, data.thrSettings);
     if(data.thrAdjustments) await upsert(db.ThrAdjustment, data.thrAdjustments);
     if(data.thrPayments) await upsert(db.ThrPayment, data.thrPayments);

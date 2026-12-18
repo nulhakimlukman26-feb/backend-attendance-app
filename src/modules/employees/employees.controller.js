@@ -1,3 +1,15 @@
+const {probationIssue,wageWarning,wageBasis} = require('../payroll/payrollRules.mjs');
+const today = () => new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Jakarta'});
+function validateProbation(employee) {
+  const issue = probationIssue(employee,today());
+  if (issue) throw Object.assign(new Error(issue), {status:422,code:'INVALID_PROBATION'});
+}
+async function wageWarnings(employee) {
+  const settings = await db.AppSetting.findOne({where:{companyId:employee.companyId}});
+  const data = employee.toJSON();
+  if (!data.payrollComponents) data.payrollComponents = await employee.getPayrollComponents();
+  return [wageWarning(wageBasis(data,settings || {}),settings || {},today().slice(0,4))].filter(Boolean);
+}
 const XLSX = require('xlsx');
 const db = require('../../models');
 const { parsePagination, paginationMeta } = require('../../utils/pagination');
@@ -40,9 +52,9 @@ function normalizeEmploymentStatus(val) {
   const lower = s.toLowerCase();
   if (['aktif', 'active'].includes(lower)) return 'Active';
   if (lower.includes('resign') || lower === 'keluar' || lower === 'nonaktif') return 'Resigned';
-  if (['kontrak', 'contract'].includes(lower)) return 'Contract';
+  if (['kontrak', 'contract','pkwt'].includes(lower)) return 'Contract';
   if (['probation', 'percobaan'].includes(lower)) return 'Probation';
-  if (['tetap', 'permanent', 'pkwt', 'pksi'].includes(lower)) return 'Permanent';
+  if (['tetap', 'permanent', 'pkwtt', 'pksi'].includes(lower)) return 'Permanent';
   if (['harian', 'daily', 'freelance', 'part time', 'parttime'].includes(lower)) return 'Daily';
   return s;
 }
@@ -85,6 +97,7 @@ exports.create = async (req, res, next) => {
     if (exists) return res.status(409).json({ ok:false, error:{code:'DUPLICATE', message:'ID sudah ada'}});
     const payrollComponents = Array.isArray(req.body.payrollComponents) ? req.body.payrollComponents : [];
     const employee = await db.sequelize.transaction(async transaction => {
+      validateProbation(req.body);
       const created = await db.Employee.create({ ...employeeFields(req.body), id, companyId }, { transaction });
       const components = payrollComponents.length
         ? await db.EmployeePayrollComponent.bulkCreate(payrollComponents.map(c => ({ ...c, id: undefined, employeeId: id, companyId })), { transaction })
@@ -92,7 +105,7 @@ exports.create = async (req, res, next) => {
       created.setDataValue('payrollComponents', components);
       return created;
     });
-    res.status(201).json({ ok:true, data:{ employee }});
+    res.status(201).json({ ok:true, data:{ employee, warnings: await wageWarnings(employee) }});
   } catch(e){ next(e); }
 };
 
@@ -169,6 +182,7 @@ exports.importXlsx = async (req, res, next) => {
       });
     }
     if (toCreate.length===0) return res.status(400).json({ ok:false, error:{code:'NO_DATA', message:'Tidak ada data karyawan valid di file'}});
+    for (const row of toCreate) validateProbation(row);
     // bulkCreate with ignore duplicates
     const result = await db.Employee.bulkCreate(toCreate, { ignoreDuplicates:true, validate:true });
     res.json({ ok:true, data:{ imported: result.length, totalRows: toCreate.length }});
@@ -189,7 +203,10 @@ exports.update = async (req, res, next) => {
     const emp = await db.sequelize.transaction(async transaction => {
       const employee = await db.Employee.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
       if (!employee) return null;
-      await employee.update(employeeFields(req.body), { transaction });
+      const fields = employeeFields(req.body);
+      if (['employmentStatus','probationPkwtt','joinDate','contractEndDate'].some(k=>k in fields))
+        validateProbation({...employee.toJSON(),...fields});
+      await employee.update(fields, { transaction });
       if (payrollComponents) {
         await db.EmployeePayrollComponent.destroy({ where: { employeeId: employee.id }, transaction });
         const components = payrollComponents.length
@@ -200,7 +217,7 @@ exports.update = async (req, res, next) => {
       return employee;
     });
     if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});
-    res.json({ ok:true, data:{ employee: emp }});
+    res.json({ ok:true, data:{ employee: emp, warnings: await wageWarnings(emp) }});
   } catch(e){ next(e); }
 };
 

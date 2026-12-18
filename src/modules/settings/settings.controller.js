@@ -9,7 +9,7 @@ function isValidEmail(v) {
 }
 function sanitizeSettingsForResponse(settingsJson) {
   // Hide smtpPass, expose smtpPassSet & smtpConfigured flags
-  const out = { ...settingsJson };
+  const out = { ...settingsJson, bonusPerOrder: settingsJson.bonusPerOrder ?? 60, rewardMedalBonus: settingsJson.rewardMedalBonus ?? 50000 };
   const hasPass = !!settingsJson.smtpPass;
   if (hasPass) out.smtpPass = '***';
   out.smtpPassSet = hasPass;
@@ -17,6 +17,7 @@ function sanitizeSettingsForResponse(settingsJson) {
   return out;
 }
 const ALLOWED_UPSERT_FIELDS = new Set([
+  'payrollPolicy','bonusPerOrder','rewardMedalBonus',
   'companyName','companyAddress','companyPhone','companyEmail','companyLogo',
   'normalStart','normalEnd','overtimeStart','latePenaltyPerMinute','latePenaltyMaxMinutes',
   'yellowCardPenalty','yellowCardStep','redCardPenalty','cardRules','maxOvertimeMinutes',
@@ -30,6 +31,7 @@ const ALLOWED_UPSERT_FIELDS = new Set([
 ]);
 
 const DEFAULT_SETTINGS = {
+  payrollPolicy: null, bonusPerOrder:60, rewardMedalBonus:50000,
   companyName: 'CV. SUA UNTUNG ABADI',
   companyAddress: 'Jl. Ratu Teratai No.C1 no 43, RT.4/RW.13, Duri Kepa, Kec. Kb. Jeruk, Kota Jakarta Barat, Daerah Khusus Ibukota Jakarta 11520',
   companyPhone: '+62 85178523827',
@@ -80,7 +82,7 @@ const DEFAULT_SETTINGS = {
   pointResetDay: 1,
   pointResetEnabled: true,
   // Notification From + SMTP per-company — empty means fallback to companyEmail / ENV
-  notificationFromEmail: '',
+  notificationFromEmail: null,
   notificationFromName: '',
   smtpHost: '',
   smtpPort: 587,
@@ -109,6 +111,17 @@ exports.upsert = async (req, res, next) => {
   try {
     const companyId = req.body.companyId || req.query.companyId || req.user.companyId || req.headers['x-company-id'];
     if (!companyId) return res.status(400).json({ ok:false, error:{code:'VALIDATION_ERROR', message:'companyId wajib'}});
+    const policy = z.object({
+      minimumWage: z.number().int().positive().optional(),
+      minimumYear: z.number().int().min(2000).max(2200).optional(),
+      microSmall: z.boolean().optional(),
+      shortDay: z.number().int().min(-1).max(6).nullable().optional(),
+      breakMinutes: z.number().int().min(0).max(720).optional(),
+      bonusStatuses: z.array(z.string().min(1)).optional()
+    }).strict();
+    const amount = z.number().int().nonnegative().max(1000000000).nullish();
+    if (!z.object({payrollPolicy:policy.nullish(),bonusPerOrder:amount,rewardMedalBonus:amount}).safeParse(req.body).success)
+      return res.status(400).json({ok:false,error:{code:'VALIDATION_ERROR',message:'Periksa pengaturan payroll.'}});
     // Validate ranges
     const { latePenaltyPerMinute, holidayMultiplier, attendanceRadius } = req.body;
     if (latePenaltyPerMinute !== undefined && (latePenaltyPerMinute < 0 || latePenaltyPerMinute > 100000)) return res.status(400).json({ ok:false, error:{code:'VALIDATION_ERROR', message:'latePenaltyPerMinute 0..100000'}});
@@ -135,7 +148,7 @@ exports.upsert = async (req, res, next) => {
     for (const key of Object.keys(req.body)) {
       if (!ALLOWED_UPSERT_FIELDS.has(key)) continue;
       if (key === 'smtpPass' && req.body[key] === '***') continue; // don't overwrite with masked placeholder
-      payload[key] = req.body[key];
+      payload[key] = key === 'notificationFromEmail' && !req.body[key] ? null : req.body[key];
     }
 
     let setting = await db.AppSetting.findOne({ where:{ companyId }});

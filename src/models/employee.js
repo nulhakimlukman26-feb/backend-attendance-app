@@ -16,6 +16,7 @@ module.exports = (sequelize, DataTypes) => {
     employmentStatus: { type: DataTypes.STRING, defaultValue: 'Active', field: 'employment_status' },
     employeeStatus: { type: DataTypes.STRING, defaultValue: 'Aktif', field: 'employee_status' },
     wfhEnabled: { type: DataTypes.BOOLEAN, defaultValue: false, field: 'wfh_enabled' },
+    probationPkwtt: { type: DataTypes.BOOLEAN, defaultValue: false, field: 'probation_pkwtt' },
     probationStartDate: { type: DataTypes.DATEONLY, field: 'probation_start_date' },
     probationEndDate: { type: DataTypes.DATEONLY, field: 'probation_end_date' },
     contractEndDate: { type: DataTypes.DATEONLY, field: 'contract_end_date' },

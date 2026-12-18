@@ -144,7 +144,8 @@ const swaggerDefinition = {
           wfhEnabled: { type: 'boolean' },
           baseSalary: { type: 'number', example: 1755000 },
           dailySalary: { type: 'number', example: 85000 },
-          overtimeRate: { type: 'number', example: 9000 },
+          overtimeRate: { type: 'number', deprecated: true, description:'Legacy only. Overtime is computed per day.' },
+          probationPkwtt: { type:'boolean', description:'Verified PKWTT for probation' },
           allowance: { type: 'number' },
           payrollType: { type: 'string', example: 'Monthly' },
           photo: { type: 'string' },
@@ -950,6 +951,14 @@ const swaggerDefinition = {
                 type: 'object',
                 properties: {
                   companyId: { type: 'string' },
+                  bonusPerOrder: { type:'integer', minimum:0, example:60 },
+                  rewardMedalBonus:{type:'integer',minimum:0},
+                  payrollPolicy: {type:'object', properties:{
+                    microSmall:{type:'boolean'}, minimumWage:{type:'integer',example:5729876},
+                    minimumYear:{type:'integer',example:2026},shortDay:{type:'integer',minimum:-1,maximum:6,description:'Sunday 0, none -1'},
+                    breakMinutes:{type:'integer',minimum:0,maximum:720},
+                    bonusStatuses:{type:'array',items:{type:'string'},example:['KONTRAK','TETAP']}
+                  }},
                   normalStart: { type: 'string', example: '09:00' },
                   normalEnd: { type: 'string', example: '18:00' },
                   latePenaltyPerMinute: { type: 'integer' },
@@ -1128,7 +1137,7 @@ const swaggerDefinition = {
     // ── Payroll ─────────────────────────────────────────────
     '/payroll/calculate': {
       post: {
-        tags: ['Payroll'], summary: 'Calculate incl. Telat deduction + Lembur pay (not persisted). Monthly YYYY-MM only (DAY_ normalized)',
+        tags: ['Payroll'], summary: 'Stored attendance preview only. Excludes manual cards and company bonus allocation. Monthly YYYY-MM (DAY_ normalized)',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1139,14 +1148,14 @@ const swaggerDefinition = {
                 properties: {
                   periodKey: { type: 'string', example: '2026-07' },
                   employeeId: { type: 'string' },
-                  manualAdjustments: { type: 'array', items: { type: 'object', properties: { amount: { type: 'number' }, note: { type: 'string' } } } },
+                  manualAdjustments: { type: 'array', items: { type: 'object', required:['id','name','type','amount'],properties: {id:{type:'string'},name:{type:'string'},type:{type:'string',enum:['ADDITION','DEDUCTION','MINUS_ADJUSTMENT']}, amount: { type: 'integer',minimum:1 }, note: { type: 'string' } } } },
                   payrollNote: { type: 'string' }, companyId: { type: 'string' },
                 },
               },
             },
           },
         },
-        responses: { 200: { description: 'OK → { payroll { present, incomplete, lateMinutes, lateDeduction, overtimeMinutes, overtimePay, gross, deductions, net, breakdown, details[] } }' }, 404: { description: 'EMPLOYEE_NOT_FOUND / PERIOD_NOT_FOUND' } },
+        responses: { 200: { description: 'OK → { payroll { daysPresent, lateMinutes, chargedMinutes, lateDeduction, overtimeMinutes, overtimePay, gross, deductions, net, warnings[], details[] } }' }, 404: { description: 'EMPLOYEE_NOT_FOUND / PERIOD_NOT_FOUND' } },
       },
     },
     '/payroll/snapshots': {
@@ -1157,7 +1166,7 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { snapshots }' } },
       },
       post: {
-        tags: ['Payroll'], summary: 'Persist snapshot (ADMIN/HR)',
+        tags: ['Payroll'], summary: 'Save draft note and adjustments only (ADMIN/HR). Final slips return 409.',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1190,30 +1199,32 @@ const swaggerDefinition = {
     },
     '/payroll/archive': {
       post: {
-        tags: ['Payroll'], summary: 'Archive payslip → id SLIP-<period>-<emp> (ADMIN/HR)',
+        tags: ['Payroll'], summary: 'Finalize one monthly slip and lock orders (ADMIN/HR)',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
           content: {
             'application/json': {
               schema: {
-                type: 'object', required: ['periodKey', 'employeeId', 'payload'],
+                type: 'object', required: ['periodKey', 'employeeId', 'payload','input'],
                 properties: {
                   periodKey: { type: 'string' }, periodLabel: { type: 'string' },
-                  employeeId: { type: 'string' }, fullName: { type: 'string' },
-                  department: { type: 'string' }, jobTitle: { type: 'string' },
-                  payload: { type: 'object' }, companyId: { type: 'string' },
+                  employeeId: { type: 'string' },
+                  input:{type:'object',description:'Reviewed monthly source with unique dates, configured benefits, card counts and company-wide roster before filters.',
+                    example:{days:[{date:'2026-12-01',checkIn:'09:00',checkOut:'18:00',lateMinutes:0,value:1}],benefits:{},targetDays:26,yellow:0,red:0,rewardCount:0,errorDeduction:0,roster:[{id:'TEST',days:1}]}},
+                  payload:{type:'object',description:'Reviewed draft. Manual edits must match saved snapshot. Server checks the recalculated net.',
+                    example:{manualAdjustments:[],payrollNote:'',takeHomePay:85000}},
                 },
               },
             },
           },
         },
-        responses: { 200: { description: 'OK → { archive, created }' } },
+        responses: { 200: { description: 'OK → { archive, created }' },409:{description:'Locked or stale draft'},422:{description:'Invalid payroll or deduction cap exceeded'} },
       },
     },
     '/payroll/archives': {
       get: {
-        tags: ['Payroll'], summary: 'List archives (?periodKey=&employeeId=)',
+        tags: ['Payroll'], summary: 'Active archives incl. payment, optional periodKey and employeeId. Staff only see their own slips.',
         security: [{ bearerAuth: [] }],
         parameters: [
           { $ref: '#/components/parameters/CompanyIdQuery' },
@@ -1223,13 +1234,25 @@ const swaggerDefinition = {
         responses: { 200: { description: 'OK → { archives }' } },
       },
     },
-    '/payroll/archives/{id}': {
-      delete: {
-        tags: ['Payroll'], summary: 'Delete archive (ADMIN)',
-        security: [{ bearerAuth: [] }],
-        parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
-        responses: { 200: { description: 'Deleted' } },
-      },
+    '/payroll/orders': {
+      get:{tags:['Payroll'],summary:'Read period bonus count and lock',security:[{bearerAuth:[]}],
+        parameters:[{in:'query',name:'periodKey',required:true,schema:{type:'string',example:'2026-12'}}],
+        responses:{200:{description:'count, rate when frozen, locked'}}},
+      post:{tags:['Payroll'],summary:'Record monthly orders with actor and timestamp (ADMIN/HR)',security:[{bearerAuth:[]}],
+        requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['periodKey','count'],properties:{periodKey:{type:'string',example:'2026-12'},count:{type:'integer',minimum:0,example:100}}}}}},
+        responses:{200:{description:'Order event'},409:{description:'Already finalized'}}}
+    },
+    '/payroll/archives/{id}/payment': {
+      post:{tags:['Payroll'],summary:'Confirm a completed full transfer (ADMIN/HR)',security:[{bearerAuth:[]}],
+        parameters:[{in:'path',name:'id',required:true,schema:{type:'string'}}],
+        requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['periodKey','bank','transferDate'],properties:{periodKey:{type:'string',example:'2026-12'},bank:{type:'string',example:'BCA'},transferDate:{type:'string',format:'date'}}}}}},
+        responses:{200:{description:'Recorded payment'},409:{description:'Inactive or already paid'}}}
+    },
+    '/payroll/archives/{id}/cancel': {
+      post:{tags:['Payroll'],summary:'Cancel archive with required reason and retain history (ADMIN)',security:[{bearerAuth:[]}],
+        parameters:[{in:'path',name:'id',required:true,schema:{type:'string'}}],
+        requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['periodKey','reason'],properties:{periodKey:{type:'string',example:'2026-12'},reason:{type:'string',example:'Koreksi hari hadir'}}}}}},
+        responses:{200:{description:'Cancelled. Does not reverse a bank transfer.'},403:{description:'ADMIN required'}}}
     },
     // ── THR ─────────────────────────────────────────────────
     '/thr/settings': {

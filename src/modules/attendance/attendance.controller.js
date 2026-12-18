@@ -16,10 +16,10 @@ function generateServerSummary(period, records, employees, settings, filterMeta)
   const { calcDay, zeroTotals, addTotals, settingsOrDefaults } = require('../../utils/attendanceCalc');
   const totalRecords = records.length;
   const byStatus = records.reduce((acc,r)=>{ acc[r.status]=(acc[r.status]||0)+1; return acc;},{});
-  const rateByEmployee = {};
+  const employeeById = {};
   for (const e of employees || []) {
     const plain = e && typeof e.toJSON === 'function' ? e.toJSON() : e;
-    if (plain && plain.id !== undefined) rateByEmployee[plain.id] = plain.overtimeRate;
+    if (plain && plain.id !== undefined) employeeById[plain.id] = plain;
   }
   const byEmployee = {};
   let totals = zeroTotals();
@@ -28,7 +28,7 @@ function generateServerSummary(period, records, employees, settings, filterMeta)
     if (r.status==='Hadir') byEmployee[r.employeeId].hadir++;
     else if (r.status==='Data Tidak Lengkap') byEmployee[r.employeeId].tidakLengkap++;
     else byEmployee[r.employeeId].tidakHadir++;
-    const day = calcDay({ checkIn: r.checkIn, checkOut: r.checkOut }, settings, { overtimeRate: rateByEmployee[r.employeeId] });
+    const day = calcDay(r, settings || {}, employeeById[r.employeeId]);
     byEmployee[r.employeeId] = { ...byEmployee[r.employeeId], ...addTotals(byEmployee[r.employeeId], day) };
     totals = addTotals(totals, day);
   }
@@ -48,7 +48,7 @@ function generateServerSummary(period, records, employees, settings, filterMeta)
       latePenaltyPerMinute: cfg.latePenaltyPerMinute,
       latePenaltyMaxMinutes: cfg.latePenaltyMaxMinutes,
       maxOvertimeMinutes: cfg.maxOvertimeMinutes,
-      overtimeRatePerHour: cfg.overtimeRatePerHour,
+      overtimeDivisor: 173,
     },
     generatedAt: new Date().toISOString(),
   };
@@ -328,7 +328,7 @@ exports.getSummary = async (req, res, next) => {
     if (filter.isAll) {
       // Unfiltered summary across all periods for company
       const records = await db.AttendanceRecord.findAll({ where:{ companyId }});
-      const employees = await db.Employee.findAll({ where:{ companyId }});
+      const employees = await db.Employee.findAll({ where:{ companyId }, include:[{model:db.EmployeePayrollComponent,as:'payrollComponents'}] });
       let settings=null; try{ settings = await db.AppSetting.findOne({ where:{ companyId }});}catch{}
       const summary = generateServerSummary({ key:'ALL', label:'Semua Periode' }, records, employees, settings, filter);
       return res.json({ ok:true, data:{ summary, period: null, recordsCount: records.length, filter }});
@@ -349,7 +349,7 @@ exports.getSummary = async (req, res, next) => {
       const period = await db.AttendancePeriod.findOne({ where });
       if(!period) return res.status(404).json({ ok:false, error:{code:'PERIOD_NOT_FOUND', message:`Periode ${req.params.key} tidak ditemukan`}});
       const records = await db.AttendanceRecord.findAll({ where:{ periodId: period.id }});
-      const employees = await db.Employee.findAll({ where:{ companyId: period.companyId }});
+      const employees = await db.Employee.findAll({ where:{ companyId: period.companyId }, include:[{model:db.EmployeePayrollComponent,as:'payrollComponents'}] });
       let settings=null; try{ settings = await db.AppSetting.findOne({ where:{ companyId: period.companyId }});}catch{}
       const summary = generateServerSummary(period, records, employees, settings, effectiveFilter);
       return res.json({ ok:true, data:{ summary, period, recordsCount: records.length, filter: effectiveFilter }});
@@ -361,7 +361,7 @@ exports.getSummary = async (req, res, next) => {
       const period = await db.AttendancePeriod.findOne({ where:{ companyId, key: f.monthKey }});
       if(!period) return res.status(404).json({ ok:false, error:{code:'PERIOD_NOT_FOUND', message:`Periode ${f.monthKey} tidak ditemukan`}});
       const records = await db.AttendanceRecord.findAll({ where:{ periodId: period.id }});
-      const employees = await db.Employee.findAll({ where:{ companyId }});
+      const employees = await db.Employee.findAll({ where:{ companyId }, include:[{model:db.EmployeePayrollComponent,as:'payrollComponents'}] });
       let settings=null; try{ settings = await db.AppSetting.findOne({ where:{ companyId }});}catch{}
       const summary = generateServerSummary(period, records, employees, settings, f);
       return res.json({ ok:true, data:{ summary, period, recordsCount: records.length, filter: f }});
@@ -371,7 +371,7 @@ exports.getSummary = async (req, res, next) => {
       const period = await db.AttendancePeriod.findOne({ where:{ companyId, key: monthKey }});
       if(!period) return res.status(404).json({ ok:false, error:{code:'PERIOD_NOT_FOUND', message:`Periode ${monthKey} tidak ditemukan`}});
       const records = await db.AttendanceRecord.findAll({ where:{ periodId: period.id, date: f.date }});
-      const employees = await db.Employee.findAll({ where:{ companyId }});
+      const employees = await db.Employee.findAll({ where:{ companyId }, include:[{model:db.EmployeePayrollComponent,as:'payrollComponents'}] });
       let settings=null; try{ settings = await db.AppSetting.findOne({ where:{ companyId }});}catch{}
       const summary = generateServerSummary(period, records, employees, settings, f);
       // Override periodKey/label to reflect day
@@ -384,7 +384,7 @@ exports.getSummary = async (req, res, next) => {
       // Cross-period range: query records by date range across all company's periods
       const where={ companyId }; applyDateWhere(where, 'date', f);
       const records = await db.AttendanceRecord.findAll({ where, order:[['date','ASC']] });
-      const employees = await db.Employee.findAll({ where:{ companyId }});
+      const employees = await db.Employee.findAll({ where:{ companyId }, include:[{model:db.EmployeePayrollComponent,as:'payrollComponents'}] });
       let settings=null; try{ settings = await db.AppSetting.findOne({ where:{ companyId }});}catch{}
       // Find representative period if possible (first overlapping)
       let period=null;
@@ -400,7 +400,7 @@ exports.getSummary = async (req, res, next) => {
     if (f.type === 'YEAR') {
       const where={ companyId }; applyDateWhere(where, 'date', f);
       const records = await db.AttendanceRecord.findAll({ where });
-      const employees = await db.Employee.findAll({ where:{ companyId }});
+      const employees = await db.Employee.findAll({ where:{ companyId }, include:[{model:db.EmployeePayrollComponent,as:'payrollComponents'}] });
       let settings=null; try{ settings = await db.AppSetting.findOne({ where:{ companyId }});}catch{}
       let period=null; // no single month
       const summary = generateServerSummary({ key: f.key, label: f.label }, records, employees, settings, f);
