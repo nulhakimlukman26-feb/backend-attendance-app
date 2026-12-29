@@ -43,6 +43,26 @@ it.skipIf(!process.env.SUA_TEST_PORT)(
       await session(api.post('/api/v1/auth/logout')).send({}).expect(200);
       await session(api.get('/api/v1/auth/me')).expect(401);
       await session(api.post('/api/v1/auth/refresh')).send({}).expect(401);
+      // A matching name is not a link, even for staff, and a link must belong to the active company.
+      const unlinked = await db.User.create({
+        username: 'unlinked',
+        displayName: 'Karyawan Uji',
+        role: 'STAFF',
+        activeCompanyId: companyId,
+        passwordHash: await bcrypt.hash('synthetic-pass', 4),
+      });
+      const signIn = await api.post('/api/v1/auth/login')
+        .send({ username: unlinked.username, password: 'synthetic-pass' }).expect(200);
+      expect(signIn.body.data.faceEnrollmentRequired).toBe(false);
+      const current = () => api.get('/api/v1/auth/me')
+        .set('Authorization', 'Bearer ' + signIn.body.data.accessToken).expect(200);
+      expect((await current()).body.data.faceEnrollmentRequired).toBe(false);
+      const renewal = await api.post('/api/v1/auth/refresh')
+        .set('Cookie', signIn.headers['set-cookie'][0].split(';')[0]).send({}).expect(200);
+      expect(renewal.body.data.faceEnrollmentRequired).toBe(false);
+      await unlinked.update({ employeeId: 'OUTSIDE' });
+      expect((await current()).body.data.faceEnrollmentRequired).toBe(false);
+      await unlinked.destroy();
       await req('STAFF', 'get', 'employees/' + employeeId).expect(200);
       for (const path of [
         'employees/OTHER',

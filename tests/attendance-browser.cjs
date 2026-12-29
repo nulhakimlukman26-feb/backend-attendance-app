@@ -9,6 +9,13 @@ withPayrollDb(async ({ db, companyId, employeeId, periodKey }) => {
   const app = express();
   const dist = path.resolve(__dirname, '../../attendance-app/dist');
   await db.sequelize.sync();
+  await db.User.create({
+    username: 'unlinked',
+    displayName: 'Karyawan Uji',
+    passwordHash: '-',
+    activeCompanyId: companyId,
+    role: 'STAFF',
+  });
   await db.User.update({ passwordHash: await require('bcrypt').hash('synthetic-pass', 4) }, { where: {} });
   await db.Company.create({ id: 'SECOND', name: 'PT Kedua' });
   const period = await db.AttendancePeriod.create({
@@ -53,7 +60,7 @@ withPayrollDb(async ({ db, companyId, employeeId, periodKey }) => {
     await page.fill('#login-password', 'synthetic-pass');
     await page.locator('form button[type=submit]').click();
     await page.waitForURL('**/' + target + '#*');
-    if (target === 'staff') {
+    if (name === 'worker') {
       const dialog = page.getByRole('dialog', { name: 'Daftarkan wajah Anda' });
       await dialog.waitFor();
       await page.keyboard.press('Escape');
@@ -121,6 +128,15 @@ withPayrollDb(async ({ db, companyId, employeeId, periodKey }) => {
     await page.context().clearCookies({ name: 'accessToken' });
     await page.reload();
     await page.waitForSelector('.app-header');
+    await page.getByRole('button', { name: 'Keluar dari akun' }).click();
+    await page.waitForSelector('#login-username');
+    await login('unlinked', 'staff');
+    await page.goto(origin + '/staff#selfAttendance');
+    await page.reload();
+    await page.waitForSelector('.app-header');
+    await page.waitForURL('**/staff#employeeDashboard');
+    assert.equal(await page.locator('.face-enrollment, .attendance-camera').count(), 0);
+    assert.equal(await page.getByText('Absensi Foto', { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Keluar dari akun' }).click();
     await page.waitForSelector('#login-username');
     await login('worker', 'staff');

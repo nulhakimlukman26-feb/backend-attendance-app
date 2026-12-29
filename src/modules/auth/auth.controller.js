@@ -16,11 +16,9 @@ exports.register = async (req, res, next) => {
 // An administrator may be working in a company other than their own.
 async function needsEnrollment(user) {
   const { employeeId, activeCompanyId: companyId } = user;
-  if (!employeeId || !companyId) return false;
-  if (['ADMIN', 'HR'].includes(user.role)) {
-    const linked = await db.Employee.findOne({ where: { id: employeeId, companyId }, attributes: ['id'] });
-    if (!linked) return false;
-  }
+  if (!employeeId?.trim() || !companyId) return false;
+  const linked = await db.Employee.findOne({ where: { id: employeeId, companyId }, attributes: ['id'] });
+  if (!linked) return false;
   const enrollment = await db.FaceEnrollment.findOne({ where: { employeeId, companyId }, attributes: ['id'] });
   return !enrollment;
 }
