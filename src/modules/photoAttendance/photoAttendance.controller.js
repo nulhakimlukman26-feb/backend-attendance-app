@@ -16,7 +16,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const DATE_RANGE_MESSAGE = 'Tanggal mulai harus sama dengan atau sebelum tanggal akhir';
 const FACE_ERRORS = {
-  LIVENESS_MOTION: 'Gerakan belum sesuai. Hadap lurus, lalu tolehkan wajah sedikit ke tiap sisi sesuai arah panah. Jaga kamera tetap diam.',
+  LIVENESS_MOTION: 'Gerakan belum sesuai. Hadap lurus, lalu tolehkan wajah sedikit ke tiap sisi mengikuti gerakan wajah contoh. Jaga kamera tetap diam.',
   LIVENESS_FAILED: 'Wajah belum terverifikasi. Gunakan kamera langsung di tempat terang tanpa pantulan, lalu coba lagi.',
   INVALID_ENROLLMENT: 'Data wajah absensi tidak dapat dibaca. Hubungi HR atau admin untuk pendaftaran ulang.',
   INVALID_PHOTO: 'Foto selfie tidak dapat dibaca. Ambil ulang foto Anda.',
