@@ -7,16 +7,24 @@ const photoUpload = require('../../middleware/photoUpload');
 
 const router = express.Router();
 
-const checkinLimiter = rateLimit({
+const attendanceLimiter = (max) => rateLimit({
+  keyGenerator: (req) => String(req.user.sub),
   windowMs: 60 * 60 * 1000,
-  max: 30,
+  max,
   message: { ok: false, error: { code: 'RATE_LIMIT', message: 'Batas absensi foto tercapai, coba lagi nanti' } },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-// Verify the selfie against the employee profile before recording selfie + GPS.
-router.post('/photo-checkin', authenticate, checkinLimiter, photoUpload.single('photo'), ctrl.checkin);
+router.get('/face-enrollment/:employeeId', authenticate, authorize('ADMIN', 'HR'), ctrl.enrollmentStatus);
+router.delete('/face-enrollment/:employeeId/:id', authenticate, authorize('ADMIN', 'HR'), ctrl.resetEnrollment);
+router.post('/liveness-challenge', authenticate, attendanceLimiter(60), validate(ctrl.challengeSchema), ctrl.challenge);
+const captureUpload = photoUpload.fields([
+  { name: 'photo', maxCount: 1 },
+  { name: 'turns', maxCount: 2 },
+]);
+router.post('/face-enrollment', authenticate, attendanceLimiter(15), captureUpload, ctrl.enroll);
+router.post('/photo-checkin', authenticate, attendanceLimiter(30), captureUpload, ctrl.checkin);
 // Photo attendance list (STAFF sees own only).
 router.get('/photo-checkins', authenticate, ctrl.list);
 router.get('/photo-checkins/:id', authenticate, ctrl.getOne);

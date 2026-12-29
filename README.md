@@ -46,7 +46,7 @@ All responses: `{ ok:true, data }` or `{ ok:false, error:{code,message,details} 
 | Companies | `/api/v1/companies` |
 | Employees | `/api/v1/employees` (+ `POST /import` xlsx) |
 | Attendance | `/api/v1/attendance` (`POST /upload` multer memory→xlsx parse→MySQL bulk + R2) |
-| Photo attendance | `POST /api/v1/attendance/photo-checkin` (profile face match + GPS for check-in and check-out) |
+| Photo attendance | `POST /api/v1/attendance/photo-checkin` (liveness + enrolled face match + GPS for check-in and check-out) |
 | Cards | `/api/v1/cards` |
 | Settings | `/api/v1/settings` |
 | Departments/Contracts | `/api/v1/departments`, `/api/v1/contract-types` |
@@ -66,7 +66,24 @@ Company scoping: every table has `company_id`; query with `?companyId=` or heade
 
 ## Photo Attendance
 
-Both check-in and check-out compare the selfie with the profile photo saved in Data Karyawan. HR or an admin can upload a clear JPG, PNG, or WebP showing the employee's face. The backend compares the two images in memory with [OpenCV YuNet and SFace](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html) before recording attendance. The Docker image includes the local verifier and its models.
+Login, token refresh and `GET /api/v1/auth/me` return `data.faceEnrollmentRequired`. The web app checks the authenticated session before loading any dashboard or deep link. Linked employees with no reference see a mandatory one-time registration dialog. They can retry or sign out. Once registered, they proceed directly to the app on future logins. Changing the profile photo has no effect.
+
+**First-use trust.** Only the linked employee account can enroll. The person who controls that account at first use establishes the reference. Verify account ownership and supervise first registration where identity assurance is required. HR and ADMIN can inspect the registration date and reset the reference after confirming identity through Data Karyawan → Edit Profil → Wajah absensi. A reset removes the template and outstanding challenges, preserves attendance history and requires fresh enrollment.
+
+1. POST `/api/v1/attendance/liveness-challenge` with `type` set to `ENROLL` for registration, or `CHECK_IN` / `CHECK_OUT` for attendance. The server returns `challengeId`, `firstTurn` (the employee’s `LEFT` or `RIGHT`) and `ttlSeconds` (90). Each challenge is single use and bound to the session, employee, active company, enrollment and purpose.
+2. Capture three photos during the eight-second countdown. Face forward, then turn toward the requested side and finally the opposite side. Mirror the preview only. Prepare multipart `challengeId`, `photo` and two `turns` fields in order (2 MB per image).
+3. After employee confirmation, submit the registration frames to `POST /api/v1/attendance/face-enrollment`. The employee ID comes from the linked account. Registration requires no GPS, creates no attendance records and stores no photos. On success recheck the session and open the requested page.
+4. For attendance, submit fresh captures to `POST /api/v1/attendance/photo-checkin` with the same attendance type, latitude and longitude. The server requires an existing template and rejects any legacy `enroll` field. Only HR and ADMIN may select a different, already enrolled employee. Retake all frames with a new challenge after a failed verification.
+
+The backend runs [OpenCV YuNet and SFace](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html) and [MiniFASNet-V2](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing) locally. The [Apache-2.0 ONNX export](https://huggingface.co/garciafido/minifasnet-v2-anti-spoofing-onnx) is pinned and checksum-verified at setup. The worker follows the upstream NumPy input convention (BGR 0–255, class 1 for live). Each frame must contain one matching face. Eye and nose landmarks must follow the prompt and at least two of three live scores must reach 0.5. An unavailable verifier blocks submission.
+
+At registration the forward-facing frame must also pass the passive check. Its SFace feature vector (128 float32 values, 512 bytes) and a SHA-256 digest for exact replay detection are stored in `face_enrollments`. Subsequent matches never update the template. The template follows the employee during company transfers. For attendance only, the straight-on selfie goes to the configured R2 store and its digest is saved with the attendance row. Turn frames are processed in memory.
+
+Restrict database and backup access because the face template is biometric data. API responses and the application export exclude templates. For HR/ADMIN, GET `/api/v1/attendance/face-enrollment/{employeeId}` returns `enrollment` (null or an ID and date). DELETE `/api/v1/attendance/face-enrollment/{employeeId}/{id}` resets only that enrollment.
+
+**Rollout.** Run `npm run setup:face-verification` (included in the Docker build) and `npm run migrate` before serving the updated backend. Release the web build together with the API. Older single-image clients will receive `LIVENESS_REQUIRED`. Use HTTPS or localhost for camera and GPS. Run `face-verification/.runtime/bin/python -B face-verification/test_verify.py` for verifier checks.
+
+**Limitations.** The frames do not prove camera origin. Prepared recordings, modified files or synthetic feeds can pass. Test on representative devices with real users, printed photos and screen replays before rollout. Check rejection rates across lighting, camera angles and glasses. Keep an HR-assisted attendance process available for employees unable to complete the turns.
 
 ## Upload Flow (§9)
 

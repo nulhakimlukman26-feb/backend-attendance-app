@@ -25,6 +25,7 @@ it.skipIf(!process.env.SUA_TEST_PORT)(
         .send({ username: 'worker', password: 'synthetic-pass' })
         .expect(200);
       expect(login.body.data.accessToken).toBeUndefined();
+      expect(login.body.data.faceEnrollmentRequired).toBe(true);
       const cookies = login.headers['set-cookie'];
       expect(cookies.length).toBe(2);
       for (const cookie of cookies) expect(cookie).toMatch(/HttpOnly.*SameSite=Strict/);
@@ -35,7 +36,10 @@ it.skipIf(!process.env.SUA_TEST_PORT)(
             cookies.map((c) => c.split(';')[0]),
           )
           .set('X-Attendance-Client', 'web');
-      await session(api.get('/api/v1/auth/me')).expect(200);
+      const restored = await session(api.get('/api/v1/auth/me')).expect(200);
+      expect(restored.body.data.faceEnrollmentRequired).toBe(true);
+      const refreshed = await session(api.post('/api/v1/auth/refresh')).send({}).expect(200);
+      expect(refreshed.body.data.faceEnrollmentRequired).toBe(true);
       await session(api.post('/api/v1/auth/logout')).send({}).expect(200);
       await session(api.get('/api/v1/auth/me')).expect(401);
       await session(api.post('/api/v1/auth/refresh')).send({}).expect(401);
@@ -197,6 +201,9 @@ it.skipIf(!process.env.SUA_TEST_PORT)(
       await Promise.all([applyDue(), applyDue()]);
       expect((await db.Employee.findByPk('OTHER')).companyId).toBe('SECOND');
       expect(await db.EmployeeTransfer.count({where:{employeeId:'OTHER'}})).toBe(1);
+      const face = await db.FaceEnrollment.create({
+        employeeId, companyId, enrolledBy: 'STAFF', sfaceTemplate: Buffer.alloc(512, 5),
+      });
       const path = 'employees/' + employeeId + '/transfers';
       await req('ADMIN', 'post', path)
         .send({ toCompanyId: 'SECOND', effectiveDate: '2020-01-01' })
@@ -207,6 +214,9 @@ it.skipIf(!process.env.SUA_TEST_PORT)(
       expect((await req('ADMIN', 'get', path)).body.data.transfers).toHaveLength(1);
       expect((await db.Employee.findByPk(employeeId)).companyId).toBe('SECOND');
       expect((await db.User.findByPk('STAFF')).activeCompanyId).toBe('SECOND');
+      const moved = await db.FaceEnrollment.findByPk(face.id);
+      expect(moved.companyId).toBe('SECOND');
+      expect(moved.sfaceTemplate).toBeUndefined();
       expect((await db.AttendanceRecord.findOne({ where: { employeeId } })).companyId).toBe(companyId);
     });
   },

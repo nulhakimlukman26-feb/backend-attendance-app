@@ -53,6 +53,20 @@ withPayrollDb(async ({ db, companyId, employeeId, periodKey }) => {
     await page.fill('#login-password', 'synthetic-pass');
     await page.locator('form button[type=submit]').click();
     await page.waitForURL('**/' + target + '#*');
+    if (target === 'staff') {
+      const dialog = page.getByRole('dialog', { name: 'Daftarkan wajah Anda' });
+      await dialog.waitFor();
+      await page.keyboard.press('Escape');
+      assert(await dialog.isVisible());
+      assert.equal(await page.locator('.app-header').count(), 0);
+      await page.reload();
+      await dialog.waitFor();
+      // Simulate successful registration in another tab for the navigation smoke.
+      await db.FaceEnrollment.create({
+        employeeId, companyId, enrolledBy: 'STAFF', sfaceTemplate: Buffer.alloc(512, 1),
+      });
+      await page.reload();
+    }
     await page.waitForSelector('.app-header');
   };
   const visit = async (name) => {

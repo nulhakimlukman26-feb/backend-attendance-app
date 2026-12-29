@@ -17,6 +17,10 @@ async function apply(transfer, transaction) {
     },
   );
   ensure(count === 1, 'Penempatan karyawan berubah. Periksa riwayat mutasi.');
+  await db.FaceEnrollment.update(
+    { companyId: toCompanyId },
+    { where: { employeeId, companyId: fromCompanyId }, transaction },
+  );
   await db.EmployeePayrollComponent.update(
     { companyId: toCompanyId },
     { where: { employeeId, companyId: fromCompanyId }, transaction },

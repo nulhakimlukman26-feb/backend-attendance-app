@@ -8,6 +8,9 @@ function errorHandler(err, req, res, _next) {
   console.error('[error]', err.message, rootMsg ? `| caused by: ${rootMsg}` : '', err.stack?.split('\n').slice(0, 4).join(' | ') || '');
 
   if (err.code === 'LIMIT_FILE_SIZE' || err.message?.includes('File too large')) {
+    if (/^\/api\/v1\/attendance\/(photo-checkin|face-enrollment)/.test(req.originalUrl)) {
+      return res.status(413).json({ ok: false, error: { code: 'FILE_TOO_LARGE', message: 'Maksimal 2 MB per foto absensi.' } });
+    }
     const isDocumentUpload = String(req.originalUrl || '').startsWith('/api/v1/documents');
     return res.status(413).json({ ok: false, error: { code: 'FILE_TOO_LARGE', message: `File melebihi batas ${isDocumentUpload ? '25MB' : '10MB'}` } });
   }

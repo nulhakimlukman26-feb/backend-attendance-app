@@ -20,6 +20,8 @@ const personal = new Set([
   'GET /attendance/photo-checkins',
   'GET /attendance/photo-checkins/:id',
   'POST /attendance/photo-checkin',
+  'POST /attendance/liveness-challenge',
+  'POST /attendance/face-enrollment',
   'GET /points/transactions',
   'GET /kpi/scores',
   'GET /payroll/archives',
@@ -50,6 +52,7 @@ exports.authenticate = async (req, res, next) => {
     });
     const account = session?.User;
     if (!account) return expired();
+    req.sessionId = payload.sid;
     const resource = req.baseUrl.slice('/api/v1'.length).toLowerCase();
     const action = req.method + ' ' + resource + req.route.path;
     const self = !['ADMIN', 'HR'].includes(account.role);

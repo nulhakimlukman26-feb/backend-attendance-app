@@ -85,8 +85,12 @@ describe('photo attendance face verification', () => {
   const selfie = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0ioAAAAASUVORK5CYII=', 'base64');
   const employee = { id: 'EMP-2', companyId: 'FIXTURE', fullName: 'Test Employee', photo: 'saved employee profile' };
 
-  function submit(type, role = 'STAFF') {
-    return request(routes).post('/api/v1/attendance/photo-checkin').set(asUser(role))
+  const enrollment = { id: 'enrollment', sfaceTemplate: Buffer.alloc(512, 1) };
+  const challengeId = '45ecbd42-98f0-44cb-b9e1-64cdcaab61a4';
+  function submit(type, role = 'STAFF', includeProof = true) {
+    const post = request(routes).post('/api/v1/attendance/photo-checkin').set(asUser(role));
+    if (includeProof) post.field('challengeId', challengeId).attach('turns', selfie, '1.png').attach('turns', selfie, '2.png');
+    return post
       .field('employeeId', employee.id).field('type', type).field('date', new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Jakarta'}))
       .field('latitude', 0).field('longitude', 0).attach('photo', selfie, 'selfie.png');
   }
@@ -96,21 +100,64 @@ describe('photo attendance face verification', () => {
     const employeeLookup = vi.spyOn(db.Employee, 'findByPk').mockResolvedValue(employee);
     const submissions = vi.spyOn(db.PhotoAttendance, 'findOne').mockResolvedValue(null);
     vi.spyOn(db.AppSetting, 'findOne').mockResolvedValue({ attendanceGeofencingEnabled: false });
+    vi.spyOn(db.FaceEnrollment, 'findOne').mockResolvedValue(enrollment);
+    vi.spyOn(db.LivenessChallenge, 'findOne').mockResolvedValue({ firstTurn: 'RIGHT', enrollmentId: enrollment.id });
+    vi.spyOn(db.LivenessChallenge, 'destroy').mockResolvedValue(1);
     return { employeeLookup, submissions };
   }
 
+  it('issues a server-selected challenge bound to the session and attendance details', async () => {
+    stubSubmission();
+    const save = vi.spyOn(db.LivenessChallenge, 'create').mockResolvedValue({});
+    const response = await request(routes).post('/api/v1/attendance/liveness-challenge')
+      .set(asUser('STAFF')).send({ type: 'CHECK_OUT' });
+    expect(response.status).toBe(200);
+    const data = response.body.data;
+    expect(['LEFT', 'RIGHT']).toContain(data.firstTurn);
+    expect(data.ttlSeconds).toBe(90);
+    expect(data).not.toHaveProperty('enrollmentRequired');
+    expect(save).toHaveBeenCalledWith({
+      id: data.challengeId, sessionId: 'STAFF', companyId: employee.companyId, employeeId: employee.id,
+      type: 'CHECK_OUT', enrollmentId: enrollment.id, firstTurn: data.firstTurn, expiresAt: expect.any(Date),
+    });
+  });
+
+  it('rejects a single selfie without a challenge', async () => {
+    const verify = vi.spyOn(faceVerification, 'verifyAttendanceFace');
+    const response = await submit('CHECK_IN', 'STAFF', false);
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('LIVENESS_REQUIRED');
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('blocks an expired or concurrently consumed challenge before inference', async () => {
+    stubSubmission();
+    db.LivenessChallenge.destroy.mockResolvedValue(0);
+    const verify = vi.spyOn(faceVerification, 'verifyAttendanceFace');
+    const response = await submit('CHECK_OUT');
+    expect(response.status).toBe(422);
+    expect(response.body.error.code).toBe('LIVENESS_EXPIRED');
+    expect(db.LivenessChallenge.destroy).toHaveBeenCalledWith({ where: {
+      id: challengeId, companyId: employee.companyId, sessionId: 'STAFF', employeeId: employee.id,
+      type: 'CHECK_OUT', expiresAt: { [Op.gt]: expect.any(Date) },
+    } });
+    expect(verify).not.toHaveBeenCalled();
+  });
+
   it.each([
+    ['CHECK_IN', 'LIVENESS_MOTION', 422],
+    ['CHECK_OUT', 'LIVENESS_FAILED', 422],
     ['CHECK_IN', 'FACE_MISMATCH', 422],
-    ['CHECK_OUT', 'PROFILE_PHOTO_REQUIRED', 422],
+    ['CHECK_OUT', 'INVALID_ENROLLMENT', 422],
     ['CHECK_OUT', 'FACE_VERIFICATION_UNAVAILABLE', 503],
   ])('leaves attendance untouched when %s returns %s', async (type, result, status) => {
     stubSubmission();
-    const verify = vi.spyOn(faceVerification, 'verifyAttendanceFace').mockResolvedValue(result);
+    const verify = vi.spyOn(faceVerification, 'verifyAttendanceFace').mockResolvedValue({ code: result });
     const transaction = vi.spyOn(db.sequelize, 'transaction');
     const response = await submit(type);
     expect(response.status).toBe(status);
     expect(response.body.error.code).toBe(result);
-    expect(verify).toHaveBeenCalledWith(employee.photo, selfie);
+    expect(verify).toHaveBeenCalledWith(enrollment.sfaceTemplate, selfie, [selfie, selfie], 'RIGHT');
     expect(transaction).not.toHaveBeenCalled();
   });
 
@@ -122,22 +169,22 @@ describe('photo attendance face verification', () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
-  it('asks for a retry if the profile changes during verification', async () => {
-    const { employeeLookup } = stubSubmission();
-    employeeLookup.mockResolvedValueOnce(employee).mockResolvedValueOnce({ ...employee, photo: 'new photo' });
-    vi.spyOn(faceVerification, 'verifyAttendanceFace').mockResolvedValue('MATCH');
+  it('asks for a retry if HR resets the enrollment during verification', async () => {
+    stubSubmission();
+    db.FaceEnrollment.findOne.mockResolvedValueOnce(enrollment).mockResolvedValueOnce(null);
+    vi.spyOn(faceVerification, 'verifyAttendanceFace').mockResolvedValue({ code: 'MATCH' });
     vi.spyOn(db.sequelize, 'transaction').mockImplementation(callback => callback({ LOCK: { UPDATE: 'UPDATE' } }));
     const create = vi.spyOn(db.PhotoAttendance, 'create');
     const response = await submit('CHECK_OUT');
     expect(response.status).toBe(409);
-    expect(response.body.error.code).toBe('PROFILE_CHANGED');
+    expect(response.body.error.code).toBe('ENROLLMENT_CHANGED');
     expect(create).not.toHaveBeenCalled();
   });
 
   it('holds a face match outside the radius without integrating it', async () => {
     stubSubmission();
     db.AppSetting.findOne.mockResolvedValue({attendanceGeofencingEnabled:true, officeLatitude:-6,officeLongitude:106,attendanceRadius:50});
-    vi.spyOn(faceVerification,'verifyAttendanceFace').mockResolvedValue('MATCH');
+    vi.spyOn(faceVerification,'verifyAttendanceFace').mockResolvedValue({ code: 'MATCH' });
     vi.spyOn(db.sequelize,'transaction').mockImplementation(callback => callback({LOCK:{UPDATE:'UPDATE'}}));
     vi.spyOn(db.PhotoAttendance,'create').mockImplementation(async values=>row(values));
     const integrate = vi.spyOn(db.AttendancePeriod,'findOrCreate');
@@ -147,8 +194,9 @@ describe('photo attendance face verification', () => {
   });
 
   it.each([['CHECK_IN', 'checkIn'], ['CHECK_OUT', 'checkOut']])('records a verified %s', async (type, field) => {
-    const { submissions } = stubSubmission();
-    const verify = vi.spyOn(faceVerification, 'verifyAttendanceFace').mockResolvedValue('MATCH');
+    const { submissions, employeeLookup } = stubSubmission();
+    employeeLookup.mockResolvedValueOnce(employee).mockResolvedValueOnce({ ...employee, photo: null });
+    const verify = vi.spyOn(faceVerification, 'verifyAttendanceFace').mockResolvedValue({ code: 'MATCH' });
     const transaction = { LOCK: { UPDATE: 'UPDATE' } };
     vi.spyOn(db.sequelize, 'transaction').mockImplementation(callback => callback(transaction));
     const create = vi.spyOn(db.PhotoAttendance, 'create').mockImplementation(async values => row(values));
@@ -159,7 +207,7 @@ describe('photo attendance face verification', () => {
     const response = await submit(type);
     expect(response.status).toBe(201);
     expect(response.body.data).toMatchObject({ integrated: true, checkin: { type, status: 'APPROVED' } });
-    expect(verify).toHaveBeenCalledWith(employee.photo, selfie);
+    expect(verify).toHaveBeenCalledWith(enrollment.sfaceTemplate, selfie, [selfie, selfie], 'RIGHT');
     expect(submissions).toHaveBeenLastCalledWith(expect.objectContaining({ transaction }));
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ employeeId: employee.id, status: 'APPROVED', type }), { transaction });
     expect(attendance[field]).toMatch(/^\d{2}:\d{2}$/);

@@ -12,12 +12,26 @@ exports.register = async (req, res, next) => {
   } catch(e){ next(e); }
 };
 
-function sendSession(req, res, accessToken, user) {
-  if (req.get('X-Attendance-Client') !== 'web') return res.json({ ok:true, data:{ accessToken, user }});
+// Use the server link, never a profile photo or a name-based client match.
+// An administrator may be working in a company other than their own.
+async function needsEnrollment(user) {
+  const { employeeId, activeCompanyId: companyId } = user;
+  if (!employeeId || !companyId) return false;
+  if (['ADMIN', 'HR'].includes(user.role)) {
+    const linked = await db.Employee.findOne({ where: { id: employeeId, companyId }, attributes: ['id'] });
+    if (!linked) return false;
+  }
+  const enrollment = await db.FaceEnrollment.findOne({ where: { employeeId, companyId }, attributes: ['id'] });
+  return !enrollment;
+}
+
+async function sendSession(req, res, accessToken, user) {
+  const faceEnrollmentRequired = await needsEnrollment(user);
+  if (req.get('X-Attendance-Client') !== 'web') return res.json({ ok:true, data:{ accessToken, user, faceEnrollmentRequired }});
   res.cookie('accessToken', accessToken, {
     httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict', path: '/api/v1',
   });
-  res.json({ ok:true, data:{ authenticated: true, user }});
+  res.json({ ok:true, data:{ authenticated: true, user, faceEnrollmentRequired }});
 }
 
 exports.login = async (req, res, next) => {
@@ -29,7 +43,7 @@ exports.login = async (req, res, next) => {
       httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict',
       ...(req.body.remember === false ? {} : { maxAge: 7*24*60*60*1000 }), path: '/api/v1/auth',
     });
-    sendSession(req, res, accessToken, user);
+    await sendSession(req, res, accessToken, user);
   } catch(e){ next(e); }
 };
 
@@ -38,7 +52,7 @@ exports.refresh = async (req, res, next) => {
     const raw = req.cookies.refreshToken || req.body?.refreshToken;
     if (!raw) return res.status(401).json({ ok:false, error:{code:'NO_REFRESH', message:'Refresh token tidak ditemukan'}});
     const { accessToken, user } = await authService.refresh(raw);
-    sendSession(req, res, accessToken, user);
+    await sendSession(req, res, accessToken, user);
   } catch(e){ next(e); }
 };
 
@@ -57,7 +71,7 @@ exports.me = async (req, res, next) => {
   try {
     const user = await db.User.findByPk(req.user.sub, { attributes:{exclude:['passwordHash']}});
     if (!user) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND', message:'User tidak ditemukan'}});
-    res.json({ ok:true, data:{ user }});
+    res.json({ ok:true, data:{ user, faceEnrollmentRequired: await needsEnrollment(user) }});
   } catch(e){ next(e); }
 };
 
