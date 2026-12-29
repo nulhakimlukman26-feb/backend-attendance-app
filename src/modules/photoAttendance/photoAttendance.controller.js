@@ -1,3 +1,7 @@
+const { attendanceDay } = require('../payroll/attendancePolicy.mjs');
+function validatePair(row) {
+  if (attendanceDay(row).invalid) throw Object.assign(new Error('Jam pulang harus setelah jam masuk.'),{status:422,code:'INVALID_TIME_ORDER'});
+}
 const { z } = require('zod');
 const { randomUUID } = require('node:crypto');
 const { Op } = require('sequelize');
@@ -77,9 +81,11 @@ function jakartaTime() {
 
 // Same rule as the xlsx parser (utils/attendanceParser.js):
 // both sides present -> Hadir/Valid, single side -> Data Tidak Lengkap.
-function photoRowStatus(checkIn, checkOut) {
-  if (checkIn && checkOut) return { status: 'Hadir', dataStatus: 'Valid' };
-  return { status: 'Data Tidak Lengkap', dataStatus: 'Data Tidak Lengkap' };
+async function setAttendanceStatus(row,transaction) {
+  const settings = await db.AppSetting.findOne({where:{companyId:row.companyId},transaction});
+  const day = attendanceDay(row,settings || {});
+  row.status = day.status;
+  row.dataStatus = day.dataStatus;
 }
 
 function monthBounds(periodKey) {
@@ -135,7 +141,8 @@ async function applyPhotoToAttendance(rec, userId, transaction) {
   else row.checkOut = hhmm;
   row.isManualOverride = true;
   row.manualReason = `Foto ${rec.type} tercatat`;
-  Object.assign(row, photoRowStatus(row.checkIn, row.checkOut));
+  validatePair(row);
+  await setAttendanceStatus(row,transaction);
   await row.save({ transaction });
   return { createdPeriod, createdRecord };
 }
@@ -219,10 +226,10 @@ async function rebuildPhotoAttendanceDay(rec, transaction) {
       rawTimestamps: [],
     });
   }
+  validatePair(next);
   row.checkIn = next.checkIn;
   row.checkOut = next.checkOut;
-  row.status = next.status || 'Tidak Hadir';
-  row.dataStatus = next.dataStatus || 'No Data';
+  await setAttendanceStatus(row,transaction);
   row.isManualOverride = photos.length > 0 || !!manual || !!fallbackManual;
   row.manualReason = photos.length
     ? `Foto ${photos[photos.length - 1].type} tercatat`
@@ -297,7 +304,8 @@ exports.checkin = async (req, res, next) => {
     const type = String(req.body.type || 'CHECK_IN').toUpperCase();
     if (!TYPES.includes(type)) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'type harus CHECK_IN atau CHECK_OUT' } });
 
-    const date = req.body.date ? String(req.body.date) : jakartaToday();
+    const date = jakartaToday();
+    if (req.body.date && req.body.date !== date) return res.status(422).json({ok:false,error:{message:"Tanggal absen harus hari ini (WIB)."}});
     if (!DATE_RE.test(date)) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'date harus format YYYY-MM-DD' } });
 
     const companyId = resolveCompanyId(req);
@@ -342,9 +350,10 @@ exports.checkin = async (req, res, next) => {
         });
       }
     } else if (enabled && !officeSet) {
-      warnings.push('Lokasi kantor belum dikonfigurasi di Settings — geofence dilewati');
+      warnings.push('Lokasi kantor belum dikonfigurasi. Menunggu verifikasi.');
     }
 
+    const pending = enabled && insideGeofence !== true;
     const time = jakartaTime();
     const faceResult = await faceVerification.verifyAttendanceFace(employee.photo, req.file.buffer);
     if (faceResult !== 'MATCH') {
@@ -378,13 +387,13 @@ exports.checkin = async (req, res, next) => {
           longitude,
           distanceMeters,
           insideGeofence,
-          status: 'APPROVED',
+          status: pending ? 'PENDING' : 'APPROVED',
           submittedBy: req.user.sub,
-          verifiedAt: new Date(),
-          verifyNote: 'Wajah cocok dengan foto profil karyawan',
+          verifiedAt: pending ? null : new Date(),
+          verifyNote: pending ? null : 'Wajah cocok dengan foto profil karyawan',
           note: req.body.note ? String(req.body.note).slice(0, 255) : null,
         }, { transaction });
-        const integration = await applyPhotoToAttendance(checkin, req.user.sub, transaction);
+        const integration = pending ? {} : await applyPhotoToAttendance(checkin, req.user.sub, transaction);
         readyToCommit = true;
         return { checkin, integration };
       });
@@ -406,8 +415,8 @@ exports.checkin = async (req, res, next) => {
       ok: true,
       data: {
         checkin: await serializeCheckin(checkin),
-        integrated: true,
-        created: { period: integration.createdPeriod, record: integration.createdRecord },
+        integrated: !pending,
+        created: { period: !!integration.createdPeriod, record: !!integration.createdRecord },
         geofence: {
           distanceMeters,
           insideGeofence,

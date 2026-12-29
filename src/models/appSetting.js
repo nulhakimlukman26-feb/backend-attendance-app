@@ -23,6 +23,7 @@ module.exports = (sequelize, DataTypes) => {
     bonusPerOrder: { type: DataTypes.INTEGER, field: 'bonus_per_order' },
     rewardMedalBonus: { type: DataTypes.INTEGER, field: 'reward_medal_bonus' },
     holidayMultiplier: { type: DataTypes.FLOAT, defaultValue: 1.4, field: 'holiday_multiplier' },
+    leavePolicy: { type: DataTypes.JSON, field: 'leave_policy' },
     workDays: { type: DataTypes.JSON, field: 'work_days', defaultValue: { "0":false,"1":true,"2":true,"3":true,"4":true,"5":true,"6":true } },
     targetDayMethod: { type: DataTypes.STRING, defaultValue: 'AUTO', field: 'target_day_method' },
     manualTargetDays: { type: DataTypes.INTEGER, defaultValue: 26, field: 'manual_target_days' },

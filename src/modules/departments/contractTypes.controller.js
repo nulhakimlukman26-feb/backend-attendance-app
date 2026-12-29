@@ -1,6 +1,87 @@
 const db = require('../../models');
-exports.list = async(req,res,next)=>{ try{ const companyId=req.query.companyId||req.user.companyId; const where={}; if(companyId) where.companyId=companyId; const list=await db.ContractType.findAll({where, order:[['name','ASC']]}); res.json({ ok:true, data:{ contractTypes:list }});}catch(e){next(e);} };
-exports.create = async(req,res,next)=>{ try{ const companyId=req.body.companyId||req.user.companyId; if(!req.body.name) return res.status(400).json({ok:false,error:{code:'VALIDATION_ERROR'}}); const ct=await db.ContractType.create({ companyId, name:req.body.name, code:req.body.code, description:req.body.description, durationMonths:req.body.durationMonths }); res.status(201).json({ok:true,data:{contractType:ct}});}catch(e){ if(e.name==='SequelizeUniqueConstraintError') return res.status(409).json({ok:false,error:{code:'DUPLICATE'}}); next(e);} };
-exports.getOne= async(req,res,next)=>{ try{ const ct=await db.ContractType.findByPk(req.params.id); if(!ct) return res.status(404).json({ok:false,error:{code:'NOT_FOUND'}}); res.json({ok:true,data:{contractType:ct}});}catch(e){next(e);} };
-exports.update= async(req,res,next)=>{ try{ const ct=await db.ContractType.findByPk(req.params.id); if(!ct) return res.status(404).json({ok:false,error:{code:'NOT_FOUND'}}); Object.assign(ct, req.body); await ct.save(); res.json({ok:true,data:{contractType:ct}});}catch(e){next(e);} };
-exports.remove= async(req,res,next)=>{ try{ const ct=await db.ContractType.findByPk(req.params.id); if(!ct) return res.status(404).json({ok:false,error:{code:'NOT_FOUND'}}); await ct.destroy(); res.json({ok:true,data:{message:'Deleted'}});}catch(e){next(e);} };
+const { z } = require('zod');
+const { statusKey } = require('../payroll/payrollRules.mjs');
+const defaults = ['KONTRAK', 'TETAP', 'PROBATION', 'FREELANCE'];
+const configSchema = z.object({
+  color: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/i)
+    .optional(),
+  notes: z.string().max(4000).optional(),
+  targetDays: z.number().int().min(0).max(31).optional(),
+  benefits: z.record(z.boolean()).optional(),
+});
+function view(row) {
+  const data = row.toJSON();
+  const code = statusKey(data.code || data.name);
+  const config = data.config || {};
+  const benefits = { ...config.benefits };
+  if (code === 'PROBATION') benefits.hasTHR = true;
+  return { ...data, ...config, code, benefits, isDefault: defaults.includes(code) };
+}
+async function find(id) {
+  return (
+    (await db.ContractType.findByPk(id)) ||
+    (await db.ContractType.findAll()).find((row) => view(row).code === id)
+  );
+}
+exports.list = async (req, res, next) => {
+  try {
+    const rows = await db.ContractType.findAll({ order: [['name', 'ASC']] });
+    res.json({ ok: true, data: { contractTypes: rows.map(view) } });
+  } catch (e) {
+    next(e);
+  }
+};
+function write(create) {
+  return async (req, res, next) => {
+    try {
+      const code = statusKey(create ? req.body.code || req.body.id || req.body.name : req.params.id);
+      const row = await find(create ? code : req.params.id);
+      if (create && row)
+        return res.status(409).json({ ok: false, error: { message: 'Kode tipe kontrak sudah tersedia.' } });
+      if (!row && !create && !defaults.includes(code)) return res.sendStatus(404);
+      const name = String(req.body.name ?? req.body.label ?? row?.name ?? '').trim();
+      const config = configSchema.safeParse({ ...row?.config, ...req.body });
+      if (!name || !code || !config.success)
+        return res
+          .status(422)
+          .json({ ok: false, error: { message: 'Periksa kode, nama dan hak tipe kontrak.' } });
+      const data = {
+        name,
+        description: req.body.description,
+        durationMonths: req.body.durationMonths,
+        isActive: req.body.isActive,
+        config: config.data,
+      };
+      const saved = row
+        ? await row.update({ ...data, code: view(row).code })
+        : await db.ContractType.create({ ...data, companyId: req.companyId, code });
+      res.status(create ? 201 : 200).json({ ok: true, data: { contractType: view(saved) } });
+    } catch (e) {
+      next(e);
+    }
+  };
+}
+exports.create = write(true);
+exports.update = write(false);
+exports.getOne = async (req, res, next) => {
+  try {
+    const row = await find(req.params.id);
+    if (!row) return res.sendStatus(404);
+    res.json({ ok: true, data: { contractType: view(row) } });
+  } catch (e) {
+    next(e);
+  }
+};
+exports.remove = async (req, res, next) => {
+  try {
+    const row = await find(req.params.id);
+    if (!row) return res.sendStatus(404);
+    if (view(row).isDefault) return res.sendStatus(409);
+    await row.destroy();
+    res.json({ ok: true, data: { message: 'Deleted' } });
+  } catch (e) {
+    next(e);
+  }
+};

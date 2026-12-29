@@ -17,7 +17,7 @@ function createApp() {
 
   app.use(helmet({ contentSecurityPolicy: false }));
   app.use(cors({
-    origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map(s => s.trim()) : true,
+    origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map(s => s.trim()) : false,
     credentials: true,
   }));
   app.use(morgan('dev'));
@@ -36,6 +36,12 @@ function createApp() {
   app.get('/health', (req, res) => res.json({ ok:true, data:{ status:'ok', uptime: process.uptime(), version: '1.0.0' }}));
   app.get('/api/v1/health', (req, res) => res.json({ ok:true, data:{ status:'ok' }}));
 
+  app.use('/api/v1', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    if (req.get('Origin') && !['GET','HEAD','OPTIONS'].includes(req.method) &&
+        !req.get('Authorization') && req.get('X-Attendance-Client') !== 'web') return res.sendStatus(403);
+    next();
+  });
   // Mount routes
   app.use('/api/v1/auth', require('./modules/auth/auth.routes'));
   app.use('/api/v1/users', require('./modules/users/users.routes'));

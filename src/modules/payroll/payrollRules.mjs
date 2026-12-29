@@ -1,3 +1,4 @@
+import { attendanceDay } from './attendancePolicy.mjs';
 // Also shipped with the standalone Express service. Keep both copies identical.
 export function statusKey(value) {
   const key = String(value || '')
@@ -82,7 +83,7 @@ export function overtimeDay(record, settings, basis) {
   const start = clock(checkIn),
     end = clock(checkOut);
   const threshold = clock(settings.overtimeStart || settings.normalEnd || '18:30');
-  const incomplete = rest && (start == null || end == null || end < start) && !!(checkIn || checkOut);
+  const incomplete = attendanceDay(record, settings).review;
   const minutes =
     record.wfhEnabled || end == null || incomplete || (start != null && end < start)
       ? 0
@@ -222,7 +223,14 @@ export function computePay(employee, settings, input, allocation, adjustments, n
   const harianEarning = Math.round(dailySalaryRate * daysPresent);
   const overtime = (d) => overtimeDay({ ...d, wfhEnabled: employee.wfhEnabled }, settings, basis);
   const ot = overtimeSummary(days.map(overtime), adjacent.map(overtime));
+  const clockDates = days.filter(d => d.checkIn || d.checkOut).map(d=>d.date).sort();
   const issues = [...new Set(ot.issues)];
+  if (statusKey(employee.employmentStatus) === 'PROBATION' && !baseSalary && dailySalaryRate)
+    issues.push('Probation memerlukan gaji pokok. Periksa pengaturan kontrak.');
+  if (days.some(d => attendanceDay(d, settings).review))
+    issues.push('Lengkapi atau koreksi jam absensi yang perlu verifikasi.');
+  if (dailySalaryRate && benefits.hasDailySalary === false)
+    issues.push('Upah harian tidak sesuai hak tipe kontrak. Tinjau profil dan aturan gaji.');
   const probation = probationIssue(employee, asOf);
   if (probation) issues.push(probation);
   if (![baseSalary, dailySalaryRate, allowance].every((v) => Number.isFinite(v) && v >= 0))
@@ -259,6 +267,7 @@ export function computePay(employee, settings, input, allocation, adjustments, n
     employmentStatus: employee.employmentStatus,
     asOf,
     daysPresent,
+    cutoffStart:clockDates[0],cutoffEnd:clockDates.at(-1),
     targetDays,
     baseSalary,
     baseSalaryEarning: baseSalary,

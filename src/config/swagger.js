@@ -22,7 +22,8 @@ const swaggerDefinition = {
       'Base URL: `/api/v1`. All responses use the envelope `{ ok: true, data, meta }`',
       'or `{ ok: false, error: { code, message, details } }`.',
       '',
-      'Auth: `Authorization: Bearer <accessToken>` (access 15m). Refresh via httpOnly',
+      'Web clients send `X-Attendance-Client: web` with credentials. Login and refresh set an HttpOnly accessToken cookie.',
+      'API clients can use `Authorization: Bearer <accessToken>`. Refresh via HttpOnly',
       '`refreshToken` cookie. Send `companyId` as query/body or `x-company-id` header',
       'for company-scoped endpoints.',
     ].join('\n'),
@@ -59,12 +60,14 @@ const swaggerDefinition = {
   ],
   components: {
     securitySchemes: {
+      webSession:{type:'apiKey',in:'cookie',name:'accessToken'},
+      webClient:{type:'apiKey',in:'header',name:'X-Attendance-Client',description:'web'},
       bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
     },
     parameters: {
       CompanyIdQuery: {
         in: 'query', name: 'companyId', schema: { type: 'string' },
-        description: 'Company scope (fallback: JWT companyId / x-company-id header).',
+        description: 'Must match the authenticated account’s active company.',
       },
       CompanyIdHeader: {
         in: 'header', name: 'x-company-id', schema: { type: 'string' },
@@ -514,6 +517,12 @@ const swaggerDefinition = {
         responses: { 201: { description: 'Created → { company }' }, 403: { description: 'FORBIDDEN' } },
       },
     },
+    '/companies/recap': {
+      get:{tags:['Companies'],summary:'Combined attendance for unrestricted ADMIN/HR',
+        security:[{bearerAuth:[]},{webSession:[],webClient:[]}],
+        parameters:[{in:'query',name:'periodKey',required:true,schema:{type:'string',example:'2026-12'}}],
+        responses:{200:{description:'data.rows contains id, name, active, covered, days and reviews'},403:{description:'Restricted account'}}},
+    },
     '/companies/{id}': {
       get: {
         tags: ['Companies'], summary: 'Company detail',
@@ -601,6 +610,19 @@ const swaggerDefinition = {
         },
         responses: { 200: { description: 'OK → { imported, totalRows }' }, 400: { description: 'NO_FILE / PARSE_ERROR / NO_DATA' } },
       },
+    },
+    '/employees/data-review': {
+      get:{tags:['Employees'],summary:'Review roster, accounts, payroll and master data',security:[{bearerAuth:[]},{webSession:[],webClient:[]}],
+        responses:{200:{description:'data.flags contains source and reason'}}},
+    },
+    '/employees/{id}/transfers': {
+      parameters:[{in:'path',name:'id',required:true,schema:{type:'string'}}],
+      get:{tags:['Employees'],summary:'Placement history involving the active company',security:[{bearerAuth:[]},{webSession:[],webClient:[]}],
+        responses:{200:{description:'data.transfers sorted by effective date'}}},
+      post:{tags:['Employees'],summary:'Move an employee today or later (WIB), unrestricted ADMIN/HR',security:[{bearerAuth:[]},{webSession:[],webClient:[]}],
+        requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['toCompanyId','effectiveDate'],properties:{
+          toCompanyId:{type:'string'},effectiveDate:{type:'string',format:'date'}}}}}},
+        responses:{201:{description:'data.transfer with appliedAt or null if scheduled'},422:{description:'Invalid placement or date'}}},
     },
     '/employees/{id}': {
       get: {
@@ -1638,15 +1660,21 @@ const swaggerDefinition = {
       },
     },
     '/leave/{employeeId}/quota': {
+      put:{tags:['Leave'],summary:'Adjust annual quota or reset the adjustment (ADMIN/HR)',security:[{bearerAuth:[]},{webSession:[],webClient:[]}],
+        parameters:[{in:'path',name:'employeeId',required:true,schema:{type:'string'}}],
+        requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{
+          customQuota:{type:'integer'},adjustment:{type:'integer'},notes:{type:'string'},reset:{type:'boolean'}}}}}},
+        responses:{200:{description:'Adjustment saved for the active company'}}},
       get: {
-        tags: ['Leave'], summary: 'Annual CUTI quota (?year=, default 12)',
+        tags: ['Leave'], summary: 'Annual CUTI quota by service anniversary, job title and pending requests',
         security: [{ bearerAuth: [] }],
         parameters: [
           { in: 'path', name: 'employeeId', required: true, schema: { type: 'string' } },
           { $ref: '#/components/parameters/CompanyIdQuery' },
+          { in: 'query', name: 'date', schema: { type:'string',format:'date' } },
           { in: 'query', name: 'year', schema: { type: 'integer' } },
         ],
-        responses: { 200: { description: 'OK → { quota, used, remaining, year }' } },
+        responses: { 200: { description: 'OK → { quota, used, pending, remaining, available, eligible, year, start, end }' } },
       },
     },
     '/leave/{employeeId}/summary': {
@@ -1912,7 +1940,7 @@ const swaggerDefinition = {
     },
     '/backup/import': {
       post: {
-        tags: ['Backup'], summary: 'Transactional upsert of export payload (ADMIN)',
+        tags: ['Backup'], summary: 'Insert missing records from a confirmed, company-scoped backup (unrestricted ADMIN)',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1921,7 +1949,8 @@ const swaggerDefinition = {
               schema: {
                 type: 'object',
                 properties: {
-                  data: { type: 'object', description: 'Export envelope `data` (or raw tables object).' },
+                  companyId:{type:'string'},version:{type:'integer',enum:[1]},confirmed:{type:'boolean',enum:[true]},
+                  data: { type: 'object', description: 'Exported tables. Excludes restoration of credentials, settings and financial ledgers.' },
                 },
               },
             },

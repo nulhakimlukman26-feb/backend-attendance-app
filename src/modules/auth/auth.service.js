@@ -12,6 +12,10 @@ async function register({ username, email, password, displayName, role, activeCo
   return sanitizeUser(user);
 }
 
+function sign(user, session) {
+  return jwt.sign({ sub: user.id, sid: session.id }, process.env.JWT_SECRET, { expiresIn: process.env.ACCESS_TOKEN_EXPIRES || '15m' });
+}
+
 async function login({ username, email, password }) {
   // Identity may be a username OR an email address.
   const identity = String(username || email || '').trim();
@@ -22,12 +26,11 @@ async function login({ username, email, password }) {
   if (!user || !(await comparePassword(password, user.passwordHash))) {
     throw Object.assign(new Error('Username/email atau password salah'), { status: 401, code: 'INVALID_CREDENTIALS' });
   }
-  const payload = { sub: user.id, username: user.username, role: user.role, companyId: user.activeCompanyId };
-  const accessToken = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: process.env.ACCESS_TOKEN_EXPIRES || '15m' });
   const refreshRaw = crypto.randomBytes(48).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(refreshRaw).digest('hex');
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-  await db.Session.create({ userId: user.id, tokenHash, expiresAt });
+  const session = await db.Session.create({ userId: user.id, tokenHash, expiresAt });
+  const accessToken = sign(user, session);
   return { accessToken, refreshRaw, user: sanitizeUser(user) };
 }
 
@@ -37,8 +40,7 @@ async function refresh(refreshRaw) {
   if (!session || new Date(session.expiresAt) < new Date()) throw Object.assign(new Error('Refresh token tidak valid atau kedaluwarsa'), { status: 401, code: 'EXPIRED' });
   const user = await db.User.findByPk(session.userId);
   if (!user) throw Object.assign(new Error('User tidak ditemukan'), { status: 401, code: 'USER_NOT_FOUND' });
-  const payload = { sub: user.id, username: user.username, role: user.role, companyId: user.activeCompanyId };
-  const accessToken = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: process.env.ACCESS_TOKEN_EXPIRES || '15m' });
+  const accessToken = sign(user, session);
   return { accessToken, user: sanitizeUser(user) };
 }
 

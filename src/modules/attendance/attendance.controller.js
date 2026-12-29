@@ -1,3 +1,4 @@
+const { attendanceDay } = require('../payroll/attendancePolicy.mjs');
 const { getStaffReadScope } = require('../../utils/staffReadScope');
 const db = require('../../models');
 const { parseAttendanceFile } = require('../../utils/attendanceParser');
@@ -25,8 +26,9 @@ function generateServerSummary(period, records, employees, settings, filterMeta)
   let totals = zeroTotals();
   for (const r of records) {
     if (!byEmployee[r.employeeId]) byEmployee[r.employeeId] = { employeeId:r.employeeId, hadir:0, tidakHadir:0, tidakLengkap:0, ...zeroTotals() };
-    if (r.status==='Hadir') byEmployee[r.employeeId].hadir++;
-    else if (r.status==='Data Tidak Lengkap') byEmployee[r.employeeId].tidakLengkap++;
+    const evaluated = attendanceDay(r, settings || {});
+    if (evaluated.value) byEmployee[r.employeeId].hadir += evaluated.value;
+    else if (evaluated.review) byEmployee[r.employeeId].tidakLengkap++;
     else byEmployee[r.employeeId].tidakHadir++;
     const day = calcDay(r, settings || {}, employeeById[r.employeeId]);
     byEmployee[r.employeeId] = { ...byEmployee[r.employeeId], ...addTotals(byEmployee[r.employeeId], day) };
@@ -65,6 +67,7 @@ exports.upload = async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ ok:false, error:{code:'NO_FILE', message:'File .xlsx wajib'}});
     const companyId = req.body.companyId || req.query.companyId || req.user.companyId || req.headers['x-company-id'];
+    if (companyId !== req.companyId) return res.sendStatus(403);
     if (!companyId) return res.status(400).json({ ok:false, error:{code:'VALIDATION_ERROR', message:'companyId wajib (header x-company-id atau body companyId)'}});
 
     const company = await db.Company.findByPk(companyId);
@@ -87,39 +90,23 @@ exports.upload = async (req, res, next) => {
     const periodKey = periodStartDate?.slice(0, 7) || `unknown-${Date.now()}`;
     const label = periodStart ? `${periodStart.toLocaleDateString('id-ID',{month:'long', year:'numeric'})}` : parsed.fileName;
 
-    // Employee stubs, replacement rows and the upload log commit together.
+    // Roster validation, replacement rows and the upload log commit together.
     const t = await db.sequelize.transaction();
     try {
-      // Ensure employees exist (auto create minimal if not found)
-      const employeeMap = new Map(); // name lower -> employeeId
+      const roster = await db.Employee.findAll({where:{companyId},transaction:t,lock:t.LOCK.UPDATE});
+      const reject = message => {throw Object.assign(new Error(message),{status:422,code:'IMPORT_INVALID'});};
       for (const emp of parsed.employees) {
-        const name = emp.name.trim();
-        const lower = name.toLowerCase();
-        let existing = await db.Employee.findOne({ where:{ companyId, fullName: name }, transaction: t });
-        if (!existing) {
-          // Try case-insensitive
-          existing = await db.Employee.findOne({ where:{ companyId, fullName: { [Op.like]: name } }, transaction: t });
-        }
-        if (!existing) {
-          // Also check aliases
-          const all = await db.Employee.findAll({ where:{ companyId }, transaction: t });
-          for (const a of all) {
-            const aliases = (a.attendanceAliases||[]).map(x=>String(x).toLowerCase());
-            if (aliases.includes(lower) || String(a.fullName).toLowerCase()===lower) { existing=a; break; }
-          }
-        }
-        if (!existing) {
-          // Auto-create stub employee
-          const count = await db.Employee.count({ where:{ companyId }, transaction: t });
-          const newId = `EMP-${String(count+1).padStart(4,'0')}`;
-          existing = await db.Employee.create({
-            id: newId, companyId, fullName: name, department: emp.department||'WAREHOUSE',
-            attendanceAliases: [name],
-          }, { transaction: t });
-        }
-        employeeMap.set(lower, existing.id);
-        // Also map by userId if provided
-        if (emp.userId) employeeMap.set(String(emp.userId).toLowerCase(), existing.id);
+        if (emp.company && ![company.name,company.id].includes(emp.company)) reject('Perusahaan pada file tidak sesuai.');
+        const lower = emp.name.trim().toLowerCase();
+        const matched = roster.filter(e=>[e.fullName,...(e.attendanceAliases || [])].some(n=>String(n).trim().toLowerCase()===lower));
+        const exact = emp.userId && roster.find(e=>e.id===emp.userId);
+        if (exact && !matched.includes(exact)) reject('Nama dan ID tidak cocok untuk '+emp.name);
+        if (emp.company && emp.userId && !exact) reject('ID karyawan tidak ditemukan pada perusahaan aktif.');
+        if (!exact && matched.length !== 1) reject('Periksa ID dan alias di master karyawan untuk '+emp.name);
+        emp.employeeId = (exact || matched[0]).id;
+        const transfer = await db.EmployeeTransfer.findOne({where:{employeeId:emp.employeeId,toCompanyId:companyId,appliedAt:{[Op.ne]:null}},order:[['effectiveDate','DESC']],transaction:t});
+        if (transfer && emp.records.some(r=>(r.checkIn || r.checkOut) && spreadsheetDate(r.date)<transfer.effectiveDate))
+          reject('Ada jam absensi sebelum tanggal mutasi untuk '+emp.name);
       }
 
       let period = await db.AttendancePeriod.findOne({ where:{ companyId, key: periodKey }, transaction:t });
@@ -129,7 +116,8 @@ exports.upload = async (req, res, next) => {
         period.periodEnd = periodEndDate || period.periodEnd;
         period.label = label;
         await period.save({ transaction:t });
-        await db.AttendanceRecord.destroy({ where:{ periodId: period.id }, transaction:t });
+        // Keep the history of employees who have since moved to another company.
+        await db.AttendanceRecord.destroy({ where:{ periodId: period.id, employeeId:roster.map(e=>e.id) }, transaction:t });
       } else {
         period = await db.AttendancePeriod.create({
           companyId, key: periodKey, label, fileName: req.file.originalname,
@@ -143,7 +131,7 @@ exports.upload = async (req, res, next) => {
       const recordsToCreate=[];
       const recordsByEmployeeDate = new Map();
       for (const emp of parsed.employees) {
-        const eid = employeeMap.get(emp.name.trim().toLowerCase());
+        const eid = emp.employeeId;
         if (!eid) continue;
         for (const rec of emp.records) {
           const row = {
@@ -179,7 +167,7 @@ exports.upload = async (req, res, next) => {
         const approvedPhotos = await db.PhotoAttendance.findAll({
           where: {
             companyId,
-            status: 'APPROVED',
+            status: 'APPROVED', employeeId:roster.map(e=>e.id),
             date: { [Op.between]: [periodStartDate, periodEndDate] },
           },
           order: [['createdAt', 'ASC']],
@@ -212,6 +200,14 @@ exports.upload = async (req, res, next) => {
       }
 
       if (recordsToCreate.length>0) {
+        if (recordsToCreate.some(r => attendanceDay(r).invalid))
+          throw Object.assign(new Error('Jam pulang harus setelah jam masuk. Periksa file dan foto.'),{status:422});
+        const settings = await db.AppSetting.findOne({where:{companyId},transaction:t});
+        for (const row of recordsToCreate) {
+          const day = attendanceDay(row,settings || {});
+          row.status = day.status;
+          row.dataStatus = day.dataStatus;
+        }
         await db.AttendanceRecord.bulkCreate(recordsToCreate, { transaction:t });
       }
 
@@ -537,19 +533,29 @@ exports.createOverride = async (req, res, next) => {
     const companyId = req.body.companyId || req.user.companyId || req.headers['x-company-id'];
     const { empName, date, checkIn, checkOut, reason, rawIn, rawOut } = req.body;
     if(!empName||!date) return res.status(400).json({ ok:false, error:{code:'VALIDATION_ERROR', message:'empName dan date wajib'}});
+    if (attendanceDay({date,checkIn,checkOut}).invalid) return res.status(422).json({ok:false,error:{message:'Jam pulang harus setelah jam masuk.'}});
     // Find employee
     let employeeId=null;
-    const emp = await db.Employee.findOne({ where:{ companyId, fullName: empName }});
-    if(emp) employeeId=emp.id;
-    const override = await db.ManualAttendanceOverride.upsert({
-      companyId, employeeId, empName, date, checkIn, checkOut, rawIn, rawOut, reason, createdBy: req.user.sub,
+    const matches = await db.Employee.findAll({where:{companyId,fullName:empName}});
+    if (matches.length !== 1) return res.status(422).json({ok:false,error:{message:'Nama karyawan tidak unik atau tidak terdaftar.'}});
+    const emp = matches[0];
+    employeeId = emp.id;
+    const placement = await db.EmployeeTransfer.findOne({where:{employeeId,toCompanyId:companyId,appliedAt:{[Op.ne]:null}},order:[['effectiveDate','DESC']]});
+    if (placement && date < placement.effectiveDate) return res.status(422).json({ok:false,error:{message:'Tanggal sebelum mutasi.'}});
+    const override = await db.sequelize.transaction(async transaction=>{
+      const lock = transaction.LOCK.UPDATE;
+      const where = {companyId,employeeId,date};
+      const rec = await db.AttendanceRecord.findOne({where,transaction,lock});
+      if (!rec) throw Object.assign(new Error('Baris absensi tidak ditemukan.'),{status:404});
+      const existing = await db.ManualAttendanceOverride.findOne({where,transaction,lock});
+      const edit = {checkIn:checkIn || null,checkOut:checkOut || null,reason,createdBy:req.user.sub};
+      const saved = existing ? await existing.update(edit,{transaction}) :
+        await db.ManualAttendanceOverride.create({...where,...edit,empName,rawIn:rec.checkIn,rawOut:rec.checkOut},{transaction});
+      const day = attendanceDay({...edit,date},await db.AppSetting.findOne({where:{companyId},transaction}) || {});
+      await rec.update({checkIn:edit.checkIn,checkOut:edit.checkOut,isManualOverride:true,manualReason:reason,
+        status:day.status,dataStatus:day.dataStatus},{transaction});
+      return saved;
     });
-    // Also update attendance_records if period exists for that date
-    const периодs = await db.AttendancePeriod.findAll({ where:{ companyId }});
-    for(const p of периодs){
-      const rec = await db.AttendanceRecord.findOne({ where:{ periodId:p.id, employeeId, date }});
-      if(rec){ rec.checkIn=checkIn; rec.checkOut=checkOut; rec.isManualOverride=true; rec.manualReason=reason; await rec.save(); }
-    }
     res.json({ ok:true, data:{ override }});
   } catch(e){ next(e); }
 };
@@ -557,9 +563,20 @@ exports.createOverride = async (req, res, next) => {
 exports.deleteOverride = async (req, res, next) => {
   try {
     const companyId = req.query.companyId || req.body.companyId || req.user.companyId || req.headers['x-company-id'];
-    const { empName, date } = req.query.companyId ? req.query : req.body;
+    const { empName, date } = req.query.empName ? req.query : req.body;
     if(!empName||!date) return res.status(400).json({ ok:false, error:{code:'VALIDATION_ERROR'}});
-    await db.ManualAttendanceOverride.destroy({ where:{ companyId, empName, date }});
+    await db.sequelize.transaction(async transaction=>{
+      const where = {companyId,empName,date};
+      const row = await db.ManualAttendanceOverride.findOne({where,transaction});
+      if (!row) throw Object.assign(new Error('Koreksi manual tidak ditemukan.'),{status:404});
+      const record = await db.AttendanceRecord.findOne({where:{companyId,date,employeeId:row.employeeId},transaction,lock:transaction.LOCK.UPDATE});
+      if (!record || record.checkIn !== row.checkIn || record.checkOut !== row.checkOut)
+        throw Object.assign(new Error('Sumber absensi berubah. Periksa ulang jam.'),{status:409});
+      const clocks = {date,checkIn:row.rawIn,checkOut:row.rawOut};
+      const day = attendanceDay(clocks,await db.AppSetting.findOne({where:{companyId},transaction}) || {});
+      await record.update({...clocks,status:day.status,dataStatus:day.dataStatus,isManualOverride:false,manualReason:null},{transaction});
+      await row.destroy({transaction});
+    });
     res.json({ ok:true, data:{ message:'Deleted'}});
   } catch(e){ next(e); }
 };

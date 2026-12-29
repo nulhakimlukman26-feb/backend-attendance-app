@@ -138,7 +138,12 @@ async function editable(req, { where, transaction, archives }) {
     transaction,
   });
   check(employee && employee.id === employeeId, 'ID karyawan tidak ditemukan.', 404);
-  return employee.toJSON();
+  const placement = await db.EmployeeTransfer.findOne({
+    where:{employeeId,toCompanyId:where.companyId,appliedAt:{[db.Sequelize.Op.ne]:null}},
+    order:[['effectiveDate','DESC']],transaction,
+  });
+  check(!placement || where.periodKey >= placement.effectiveDate.slice(0,7), 'Periode mendahului tanggal mutasi.');
+  return {...employee.toJSON(), placementStart:placement?.effectiveDate};
 }
 
 exports.createSnapshot = write(async (req, state) => {
@@ -199,6 +204,13 @@ exports.archivePayslip = write(async (req, state) => {
   const { where, transaction, archives, record, orders } = state;
   const { periodKey, companyId } = where;
   const input = source.parse(req.body.input);
+  const contract = (await db.ContractType.findAll({where:{companyId},transaction})).find(
+    row => statusKey(row.code || row.name) === statusKey(employee.employmentStatus)
+  );
+  if (contract?.config?.benefits) {
+    check(Object.entries(contract.config.benefits).every(([key,value])=>key==='hasTHR' || input.benefits[key] === value),
+      'Hak kontrak telah berubah. Muat ulang payroll.',409);
+  }
   check(
     new Set(input.days.map((d) => d.date)).size === input.days.length &&
       input.days.every((d) => d.date.startsWith(periodKey + '-')),
@@ -206,13 +218,25 @@ exports.archivePayslip = write(async (req, state) => {
   );
   const settings = (await db.AppSetting.findOne({ where: { companyId }, transaction }))?.toJSON() || {};
   for (const day of input.days) {
-    const late = calcDay(day, settings, employee).lateMinutes;
+    check(!employee.placementStart || !(day.checkIn || day.checkOut) || day.date >= employee.placementStart, 'Jam absensi sebelum tanggal mutasi.');
+    const {lateMinutes:late, value, review} = calcDay(day, settings, employee);
+    check(!review && day.value === value,'Kehadiran perlu verifikasi. Periksa jam masuk dan pulang.');
     check(day.lateMinutes === late, 'Menit telat tidak sesuai jam masuk. Muat ulang rekap.');
     check(
       day.value === 0 || day.checkIn || day.checkOut,
       'Hari hadir memerlukan bukti waktu masuk atau keluar.',
     );
   }
+  // Recheck both directions so a missing or changed day cannot be finalized from a stale browser.
+  const persisted = await db.AttendanceRecord.findAll({
+    where:{companyId,employeeId:employee.id,date:{[db.Sequelize.Op.between]:[
+      periodKey+'-01',new Date(Date.UTC(+periodKey.slice(0,4),+periodKey.slice(-2),0)).toISOString().slice(0,10)
+    ]}},transaction,lock:transaction.LOCK.UPDATE,
+  });
+  const clocksByDate = rows => rows.filter(d=>d.checkIn || d.checkOut)
+    .map(d=>[d.date,d.checkIn || null,d.checkOut || null]).sort(([a],[b])=>a.localeCompare(b));
+  check(JSON.stringify(clocksByDate(input.days))===JSON.stringify(clocksByDate(persisted)),
+    'Jam absensi berbeda dari data tersimpan. Muat ulang sebelum finalisasi.',409);
   const saved = await db.PayrollSnapshot.findOne({
     where: { ...where, employeeId: employee.id },
     transaction,
@@ -293,11 +317,11 @@ exports.archivePayslip = write(async (req, state) => {
     ...pay,
     slipNumber,
     rosterHash,
-    companyAddress: settings.companyAddress?.trim() || state.company.address,
-    companyName: settings.companyName || state.company.name,
-    companyLogo: settings.companyLogo,
-    companyEmail: settings.companyEmail,
-    companyPhone: settings.companyPhone?.trim() || state.company.phone,
+    companyAddress: state.company.address || settings.companyAddress?.trim(),
+    companyName: state.company.name,
+    companyLogo: state.company.logo || settings.companyLogo,
+    companyEmail: state.company.email || settings.companyEmail,
+    companyPhone: state.company.phone || settings.companyPhone?.trim(),
   };
   const archive = await db.PayslipArchive.create(
     {
@@ -394,12 +418,7 @@ exports.calculate = handler(async (req, companyId) => {
     checkIn: d.checkIn,
     checkOut: d.checkOut,
     lateMinutes: d.lateMinutes,
-    value:
-      !d.checkIn && !d.checkOut
-        ? 0
-        : !d.checkIn || !d.checkOut || parseInt(d.checkIn, 10) >= 12 || d.checkOut < d.checkIn
-          ? 0.5
-          : 1,
+    value: d.value,
   }));
   const heavy = days.filter((d) => d.lateMinutes > (settings.latePenaltyMaxMinutes ?? 30)).length;
   const threshold = settings.yellowToRedThreshold || 4;

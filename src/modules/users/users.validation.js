@@ -12,6 +12,7 @@ const createUserSchema = z.object({
   email: z.string().email('Format email tidak valid').max(100).optional(),
   displayName: z.string().max(100).optional(),
   role: RoleEnum.optional().default('STAFF'),
+  companyRestricted: z.boolean().optional(),
   activeCompanyId: z.string().max(36).optional(),
   employeeId: z.string().min(1, 'employeeId wajib diisi').max(36),
 });
@@ -20,6 +21,7 @@ const updateUserSchema = z.object({
   displayName: z.string().max(100).optional(),
   email: z.string().email('Format email tidak valid').max(100).optional(),
   role: RoleEnum.optional(),
+  companyRestricted: z.boolean().optional(),
   activeCompanyId: z.string().max(36).nullable().optional(),
   employeeId: z.string().max(36).nullable().optional(),
   // Admin reset without knowing the old password (unlike PATCH /auth/me).

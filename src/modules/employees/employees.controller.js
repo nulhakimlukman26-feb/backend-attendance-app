@@ -15,14 +15,7 @@ const db = require('../../models');
 const { parsePagination, paginationMeta } = require('../../utils/pagination');
 const { Op } = require('sequelize');
 
-function generateNextEmployeeId(existingIds) {
-  let max = 0;
-  for (const id of existingIds) {
-    const m = String(id).match(/EMP-?(\d+)/i);
-    if (m) max = Math.max(max, parseInt(m[1],10));
-  }
-  return `EMP-${String(max+1).padStart(4,'0')}`;
-}
+const employeeCode = require('../../utils/employeeCode');
 
 function parseExcelDate(val) {
   if (!val) return null;
@@ -60,7 +53,7 @@ function normalizeEmploymentStatus(val) {
 }
 
 function employeeFields(body) {
-  const { id, payrollComponents, ...fields } = body;
+  const { id, companyId, payrollComponents, ...fields } = body;
   for (const key of ['joinDate', 'birthDate', 'contractEndDate']) {
     if (key in fields) fields[key] = parseExcelDate(fields[key]);
   }
@@ -71,6 +64,10 @@ exports.list = async (req, res, next) => {
   try {
     const companyId = req.query.companyId || req.user.companyId || req.companyId;
     const where = {};
+    if (req.user.self) {
+      if (!req.user.employeeId) return res.status(403).json({ok:false,error:{message:'Akun belum tertaut'}});
+      where.id = req.user.employeeId;
+    }
     if (companyId) where.companyId = companyId;
     if (req.query.status) where.employmentStatus = req.query.status;
     if (req.query.department) where.department = req.query.department;
@@ -88,11 +85,9 @@ exports.create = async (req, res, next) => {
   try {
     const companyId = req.body.companyId || req.user.companyId || req.companyId;
     if (!companyId) return res.status(400).json({ ok:false, error:{code:'VALIDATION_ERROR', message:'companyId wajib'}});
-    let id = req.body.id;
-    if (!id) {
-      const existing = await db.Employee.findAll({ where:{ companyId }, attributes:['id'] });
-      id = generateNextEmployeeId(existing.map(x=>x.id));
-    }
+    const company = await db.Company.findByPk(companyId);
+    if (!company) return res.sendStatus(404);
+    const id = req.body.id || employeeCode(company);
     const exists = await db.Employee.findByPk(id);
     if (exists) return res.status(409).json({ ok:false, error:{code:'DUPLICATE', message:'ID sudah ada'}});
     const payrollComponents = Array.isArray(req.body.payrollComponents) ? req.body.payrollComponents : [];
@@ -125,8 +120,8 @@ exports.importXlsx = async (req, res, next) => {
       if (row.some(c=>c.includes('nama') || c.includes('full_name') || c.includes('full name'))) { headerIdx=i; headers=rows[i].map(h=>String(h).trim()); break; }
     }
     if (headerIdx===-1) return res.status(400).json({ ok:false, error:{code:'PARSE_ERROR', message:'Header tidak ditemukan (cari kolom Nama)'}});
-    const existing = await db.Employee.findAll({ where:{ companyId }, attributes:['id'] });
-    let nextIdNum = existing.reduce((max, r)=>{ const m=String(r.id).match(/(\d+)/); return Math.max(max, m?parseInt(m[1]):0);},0);
+    const company = await db.Company.findByPk(companyId);
+    if (!company || companyId !== req.companyId) return res.sendStatus(403);
     const toCreate=[];
     for(let r=headerIdx+1;r<rows.length;r++){
       const row = rows[r];
@@ -143,15 +138,9 @@ exports.importXlsx = async (req, res, next) => {
       const fullName = pick('Nama Lengkap','Nama','fullName','full_name','Full Name');
       if (!String(fullName).trim()) continue;
       const rawId = pick('ID Karyawan','ID','id','Employee ID','NIK');
-      let id = String(rawId).trim();
-      if (id) {
-        if (toCreate.some(x=>x.id===id)) continue;
-      } else {
-        let candidate;
-        do { nextIdNum++; candidate = `EMP-${String(nextIdNum).padStart(4,'0')}`; }
-        while (toCreate.some(x=>x.id===candidate) || existing.some(x=>x.id===candidate));
-        id = candidate;
-      }
+      const cv = String(pick('Perusahaan (CV/PT)','Perusahaan','CV','companyId')).trim();
+      if (cv && ![company.id,company.name].includes(cv)) return res.status(422).json({ok:false,error:{message:'Perusahaan tidak sesuai pada baris '+(r+1)}});
+      const id = String(rawId).trim() || employeeCode(company);
       const num = (v, fallback) => { const n = parseFloat(v); return Number.isFinite(n) ? n : fallback; };
       const text = (v) => { const s = String(v??'').trim(); return s || null; };
       toCreate.push({
@@ -183,13 +172,14 @@ exports.importXlsx = async (req, res, next) => {
     }
     if (toCreate.length===0) return res.status(400).json({ ok:false, error:{code:'NO_DATA', message:'Tidak ada data karyawan valid di file'}});
     for (const row of toCreate) validateProbation(row);
-    // bulkCreate with ignore duplicates
-    const result = await db.Employee.bulkCreate(toCreate, { ignoreDuplicates:true, validate:true });
+
+    const result = await db.Employee.bulkCreate(toCreate, { validate:true });
     res.json({ ok:true, data:{ imported: result.length, totalRows: toCreate.length }});
   } catch(e){ next(e); }
 };
 
 exports.getOne = async (req, res, next) => {
+  if (req.user.self && req.params.id !== req.user.employeeId) return res.status(403).json({ok:false,error:{message:'Akses ditolak'}});
   try {
     const emp = await db.Employee.findByPk(req.params.id, { include:[{ model: db.EmployeePayrollComponent, as:'payrollComponents' }] });
     if (!emp) return res.status(404).json({ ok:false, error:{code:'NOT_FOUND'}});

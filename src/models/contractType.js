@@ -5,6 +5,7 @@ module.exports = (sequelize, DataTypes) => {
     companyId: { type: DataTypes.STRING, allowNull: false, field: 'company_id' },
     name: { type: DataTypes.STRING, allowNull: false },
     code: DataTypes.STRING,
+    config: DataTypes.JSON,
     description: DataTypes.TEXT,
     durationMonths: { type: DataTypes.INTEGER, field: 'duration_months' },
     isActive: { type: DataTypes.BOOLEAN, defaultValue: true, field: 'is_active' },

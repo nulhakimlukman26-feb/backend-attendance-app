@@ -148,6 +148,7 @@ exports.create = async (req, res, next) => {
       passwordHash,
       displayName: displayName || link.employee.fullName || username,
       role: role || 'STAFF',
+      companyRestricted: !!req.body.companyRestricted,
       activeCompanyId: companyId || null,
       employeeId: link.employee.id,
     });
@@ -222,6 +223,12 @@ exports.update = async (req, res, next) => {
       user.role = role;
     }
     if (displayName !== undefined) user.displayName = displayName;
+    if (req.body.companyRestricted !== undefined) {
+      if (user.id === req.user.sub) return res.status(400).json({ok:false,error:{message:'Tidak dapat mengubah batas akses sendiri'}});
+      user.companyRestricted = req.body.companyRestricted;
+    }
+    if (user.companyRestricted && !(activeCompanyId === undefined ? user.activeCompanyId : activeCompanyId))
+      return res.status(400).json({ok:false,error:{message:'Perusahaan wajib dipilih'}});
     if (activeCompanyId !== undefined) {
       if (!(await assertCompanyExists(req, res, activeCompanyId))) return;
       user.activeCompanyId = activeCompanyId || null;

@@ -52,6 +52,9 @@ it.skipIf(!process.env.SUA_TEST_PORT)(
       const employee = (await db.Employee.findByPk(employeeId)).toJSON();
       const pay = computePay(employee, {}, input, allocateBonus(input.roster, 10, 60), [], '', '2026-12-31');
       const body = { periodKey, employeeId, input, payload: pay };
+      await call('post','archive').send(body).expect(409);
+      const period = await db.AttendancePeriod.create({companyId:employee.companyId,key:periodKey,periodStart:'2026-12-01',periodEnd:'2026-12-31'});
+      await db.AttendanceRecord.bulkCreate(input.days.map(d=>({...d,periodId:period.id,companyId:employee.companyId,employeeId})));
       const order = { periodKey, count: 10 };
       await call('post', 'orders').send(order).expect(200);
       expect((await call('get', 'orders?periodKey=2026-12')).body.data.count).toBe(10);

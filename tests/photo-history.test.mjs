@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -23,8 +23,11 @@ const photo = {
   photoUrl: 'r2://fixture-bucket/attendance-photos/FIXTURE/2026-12-02/EMP-2-CHECK_IN-1.png',
 };
 
+beforeEach(() => { vi.spyOn(db.Session, 'findOne').mockImplementation(async ({where}) => ({
+  User: { id: 'test-user', role: where.id, activeCompanyId: 'FIXTURE', employeeId: 'EMP-2' }
+})); });
 const asUser = (role) => ({
-  Authorization: `Bearer ${jwt.sign({ sub: 'test-user', role, companyId: 'FIXTURE' }, testSecret)}`,
+  Authorization: `Bearer ${jwt.sign({ sub: 'test-user', sid:role, role, companyId: 'FIXTURE' }, testSecret)}`,
 });
 const row = (overrides = {}) => ({ ...photo, ...overrides, toJSON: () => ({ ...photo, ...overrides }) });
 
@@ -84,7 +87,7 @@ describe('photo attendance face verification', () => {
 
   function submit(type, role = 'STAFF') {
     return request(routes).post('/api/v1/attendance/photo-checkin').set(asUser(role))
-      .field('employeeId', employee.id).field('type', type).field('date', photo.date)
+      .field('employeeId', employee.id).field('type', type).field('date', new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Jakarta'}))
       .field('latitude', 0).field('longitude', 0).attach('photo', selfie, 'selfie.png');
   }
 
@@ -129,6 +132,18 @@ describe('photo attendance face verification', () => {
     expect(response.status).toBe(409);
     expect(response.body.error.code).toBe('PROFILE_CHANGED');
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('holds a face match outside the radius without integrating it', async () => {
+    stubSubmission();
+    db.AppSetting.findOne.mockResolvedValue({attendanceGeofencingEnabled:true, officeLatitude:-6,officeLongitude:106,attendanceRadius:50});
+    vi.spyOn(faceVerification,'verifyAttendanceFace').mockResolvedValue('MATCH');
+    vi.spyOn(db.sequelize,'transaction').mockImplementation(callback => callback({LOCK:{UPDATE:'UPDATE'}}));
+    vi.spyOn(db.PhotoAttendance,'create').mockImplementation(async values=>row(values));
+    const integrate = vi.spyOn(db.AttendancePeriod,'findOrCreate');
+    const response = await submit('CHECK_IN');
+    expect(response.body.data).toMatchObject({integrated:false,checkin:{status:'PENDING', verifiedAt:null}});
+    expect(integrate).not.toHaveBeenCalled();
   });
 
   it.each([['CHECK_IN', 'checkIn'], ['CHECK_OUT', 'checkOut']])('records a verified %s', async (type, field) => {

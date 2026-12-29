@@ -7,6 +7,7 @@ module.exports = (sequelize, DataTypes) => {
     passwordHash: { type: DataTypes.STRING, allowNull: false, field: 'password_hash' },
     displayName: { type: DataTypes.STRING, field: 'display_name' },
     role: { type: DataTypes.ENUM('ADMIN','HR','MANAGER','STAFF'), defaultValue: 'STAFF' },
+    companyRestricted: { type: DataTypes.BOOLEAN, field: 'company_restricted', allowNull: false, defaultValue: false },
     activeCompanyId: { type: DataTypes.STRING, field: 'active_company_id' },
     // Link to the employee record. The user email is integrated with the
     // employee email (single source of truth = employees.email).

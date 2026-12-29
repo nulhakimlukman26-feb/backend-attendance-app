@@ -11,15 +11,37 @@ withPayrollDb(async ({ api, token, periodKey, companyId, employeeId, db }) => {
     errors.push(e.message);
     console.error(e.message);
   });
+  let role = 'ADMIN';
   const user = { role: 'ADMIN', username: 'demo', activeCompanyId: companyId };
+  await db.Employee.update(
+    { employmentStatus: 'Active', baseSalary: 6000000, dailySalary: 0 },
+    { where: { id: employeeId } },
+  );
+  await db.AppSetting.update({ payrollPolicy: { bonusStatuses: ['TETAP'] } }, { where: { companyId } });
+  const period = await db.AttendancePeriod.create({
+    companyId,
+    key: periodKey,
+    periodStart: '2026-12-01',
+    periodEnd: '2026-12-31',
+  });
+  await db.AttendanceRecord.bulkCreate(
+    [1, 2, 3].map((n) => ({
+      date: '2026-12-0' + n,
+      companyId,
+      employeeId,
+      periodId: period.id,
+      checkIn: n === 1 ? '10:35' : '09:00',
+      checkOut: n === 1 ? '21:36' : '18:00',
+    })),
+  );
   const employee = { ...(await db.Employee.findByPk(employeeId)).toJSON(), employeeId };
   await page.addInitScript(
-    ({ token, user, employee }) => {
-      localStorage.setItem('attendance-auth', JSON.stringify({ token, user }));
-      localStorage.setItem('attendance-calc-employee-master', JSON.stringify([employee]));
+    ({ user, employee }) => {
+      window.testUser = user;
+      window.testEmployee = employee;
       window.print = () => (window.printCount = (window.printCount || 0) + 1);
     },
-    { token: token('ADMIN'), user, employee },
+    { user, employee },
   );
   await page.route('**/api/v1/**', async (route) => {
     const r = route.request(),
@@ -28,7 +50,7 @@ withPayrollDb(async ({ api, token, periodKey, companyId, employeeId, db }) => {
       return route.fulfill({ json: { ok: true, data: {} } });
     let req = api[r.method().toLowerCase()](url.pathname + url.search).set(
       'Authorization',
-      r.headers().authorization,
+      'Bearer ' + token(role),
     );
     if (r.postData()) req = req.send(r.postDataJSON());
     const resp = await req;
@@ -41,6 +63,11 @@ withPayrollDb(async ({ api, token, periodKey, companyId, employeeId, db }) => {
       contentType: 'application/javascript',
       body: `import React from '/node_modules/.vite/deps/react.js';
     import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js';
+    import {setSessionUser} from '/src/core/api.js';
+    import {saveEmployees} from '/src/core/employeeStore.js';
+    window.setTestUser=setSessionUser;
+    setSessionUser(window.testUser);
+    saveEmployees([window.testEmployee]);
     import Payroll from '/src/pages/Payroll.jsx';
     import Archive from '/src/pages/Archive.jsx';
     import Employee from '/src/pages/EmployeePayslip.jsx';
@@ -48,7 +75,7 @@ withPayrollDb(async ({ api, token, periodKey, companyId, employeeId, db }) => {
     import {loadSettings} from '/src/core/settings.js';
     import '/src/styles/index.css';import '/src/styles/components.css';import '/src/styles/responsive.css';import '/src/styles/payroll.css';
     const dates=['2026-12-01','2026-12-02','2026-12-03'];
-    const parsedData={dates,period:{start:dates[0],end:'2026-12-31'},employees:[{employeeId:'SUA-TEST',name:'Karyawan Uji',records:dates.map((date,i)=>({date,checkIn:i===0?'10:35':i===1?'13:00':'09:00',checkOut:i===0?'21:36':'18:00'}))}]};
+    const parsedData={dates,period:{start:dates[0],end:'2026-12-31'},employees:[{employeeId:'SUA-TEST',name:'Karyawan Uji',records:dates.map((date,i)=>({date,checkIn:i===0?'10:35':'09:00',checkOut:i===0?'21:36':'18:00'}))}]};
     const appState={activePeriodFilter:{type:'MONTH',key:'2026-12'},activePeriodKey:'2026-12',parsedData,summary:generateSummary(parsedData,loadSettings())};
     const root=ReactDOM.createRoot(document.getElementById('root'));
     window.view=name=>root.render(React.createElement(({Payroll,Archive,Employee})[name],{appState:{...appState,activeArchiveTab:'slips'},showDocuments:false}));
@@ -92,24 +119,26 @@ withPayrollDb(async ({ api, token, periodKey, companyId, employeeId, db }) => {
     await click('Lihat Slip');
     await page.getByText('Lunas', { exact: true }).waitFor();
     await click('Tutup');
+    role = 'STAFF';
     await page.evaluate(
-      ({ token, user }) => {
-        localStorage.setItem('attendance-auth', JSON.stringify({ token, user }));
+      ({ user }) => {
+        window.setTestUser(user);
         view('Employee');
       },
-      { token: token('STAFF'), user: { ...user, role: 'STAFF', employeeId } },
+      { user: { ...user, role: 'STAFF', employeeId } },
     );
     await click('Lihat Slip');
     await page.getByText('Lunas', { exact: true }).waitFor();
     assert.match(await area.innerText(), /Uji simpan/);
     assert.equal(await button('Edit Penyesuaian').count(), 0);
     await click('Tutup');
+    role = 'ADMIN';
     await page.evaluate(
-      ({ token, user }) => {
-        localStorage.setItem('attendance-auth', JSON.stringify({ token, user }));
+      ({ user }) => {
+        window.setTestUser(user);
         view('Archive');
       },
-      { token: token('ADMIN'), user },
+      { user },
     );
     await click('Cetak ulang');
     await page.waitForFunction(() => window.printCount === 1);

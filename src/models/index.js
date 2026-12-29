@@ -16,6 +16,7 @@ Object.keys(db).forEach(modelName => {
   if (db[modelName].associate) db[modelName].associate(db);
 });
 
+require('../middleware/tenant').installTenantFilters(db);
 db.sequelize = sequelize;
 db.Sequelize = require('sequelize');
 

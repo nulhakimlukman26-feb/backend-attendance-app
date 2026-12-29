@@ -2,7 +2,7 @@ const db = require('../../models');
 
 const ALLOWED_WAGE_BASIS = ['AVERAGE_WAGE_NON_BONUS','BASIC_PLUS_FIXED_ALLOWANCE','BASIC_ONLY'];
 
-exports.getSettings = async(req,res,next)=>{ try{ const companyId=req.query.companyId||req.user.companyId||req.headers['x-company-id']; let s=await db.ThrSetting.findOne({where:{companyId}}); if(!s) s=await db.ThrSetting.create({ companyId, enabled:true, applicableYear: new Date().getFullYear() }); res.json({ok:true,data:{settings:s}});}catch(e){next(e);} };
+exports.getSettings = async(req,res,next)=>{ try{ const companyId=req.query.companyId||req.user.companyId||req.headers['x-company-id']; let s=await db.ThrSetting.findOne({where:{companyId}}); if(!s) s=await db.ThrSetting.create({ companyId, enabled:true, applicableYear: 2027,holidayDate:'2027-03-10' }); res.json({ok:true,data:{settings:s}});}catch(e){next(e);} };
 exports.upsertSettings = async(req,res,next)=>{ 
   try{ 
     const companyId=req.body.companyId||req.user.companyId||req.headers['x-company-id']; 
@@ -23,7 +23,7 @@ exports.upsertSettings = async(req,res,next)=>{
     res.json({ok:true,data:{settings:s, meta:{ wageBasisChanged: !!wageChanged }}}); 
   }catch(e){next(e);} 
 };
-exports.resetSettings = async(req,res,next)=>{ try{ const companyId=req.body.companyId||req.query.companyId||req.user.companyId; let s=await db.ThrSetting.findOne({where:{companyId}}); if(!s) s=await db.ThrSetting.create({ companyId, enabled:true }); else { await s.destroy(); s=await db.ThrSetting.create({ companyId, enabled:true, applicableYear:new Date().getFullYear()}); } res.json({ok:true,data:{settings:s}});}catch(e){next(e);} };
+exports.resetSettings = async(req,res,next)=>{ try{ const companyId=req.body.companyId||req.query.companyId||req.user.companyId; let s=await db.ThrSetting.findOne({where:{companyId}}); if(!s) s=await db.ThrSetting.create({ companyId, enabled:true }); else { await s.destroy(); s=await db.ThrSetting.create({ companyId, enabled:true, applicableYear:2027,holidayDate:'2027-03-10'}); } res.json({ok:true,data:{settings:s}});}catch(e){next(e);} };
 
 function calcTHR({ employee, tenureMonths, baseSalary }) {
   // Simplified THR: <12 months proportional, >=12 full (UU 6/2016)

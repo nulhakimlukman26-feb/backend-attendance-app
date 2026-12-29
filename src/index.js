@@ -20,6 +20,10 @@ async function start() {
       console.log('✅ DB synced (alter)');
     }
 
+    const processTransfers = () => require('./modules/employees/transfers').applyDue()
+      .catch(error => console.error('Mutasi tertunda', error.message));
+    await processTransfers();
+    setInterval(processTransfers, 30000).unref();
     app.listen(PORT, () => {
       console.log(`🚀 API on http://localhost:${PORT} — /api/v1/health`);
       console.log(`   CORS_ORIGIN=${process.env.CORS_ORIGIN}`);

@@ -1,3 +1,4 @@
+const { attendanceDay } = require('../modules/payroll/attendancePolicy.mjs');
 const { wageBasis, overtimeDay } = require('../modules/payroll/payrollRules.mjs');
 
 // "09:15" / "09:15:00" -> minutes since midnight, or null when missing/invalid.
@@ -28,16 +29,9 @@ function settingsOrDefaults(settings) {
 // Per-day result: { lateMinutes, lateDeduction, overtimeMinutes, overtimePay }.
 // Missing/invalid times contribute 0 (e.g. absent or half-day rows).
 function calcDay({ date, checkIn, checkOut }, settings = {}, employee = {}) {
-  const cfg = settingsOrDefaults(settings);
-  const inMin = toMinutes(checkIn);
-  const outMin = toMinutes(checkOut);
-  const startMin = toMinutes(cfg.normalStart);
-  const lateMinutes = inMin != null && outMin != null && inMin < 720 && outMin >= inMin && startMin != null
-    ? Math.max(0,inMin-startMin) : 0;
-  const chargedMinutes = Math.min(lateMinutes,Math.max(cfg.latePenaltyMaxMinutes,0));
-  const lateDeduction = chargedMinutes * Math.max(cfg.latePenaltyPerMinute,0);
+  const { lateMinutes, chargedMinutes, latePenalty:lateDeduction, value, review } = attendanceDay({date,checkIn,checkOut},settings);
   const ot = overtimeDay({date,checkIn,checkOut,wfhEnabled:employee.wfhEnabled},settings,wageBasis(employee,settings));
-  return { lateMinutes, chargedMinutes, lateDeduction, overtimeMinutes:ot.minutes, overtimePay:ot.pay, ot };
+  return { value, review, lateMinutes, chargedMinutes, lateDeduction, overtimeMinutes:ot.minutes, overtimePay:ot.pay, ot };
 }
 
 function zeroTotals() {

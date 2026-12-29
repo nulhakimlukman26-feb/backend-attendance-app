@@ -12,45 +12,43 @@ exports.register = async (req, res, next) => {
   } catch(e){ next(e); }
 };
 
+function sendSession(req, res, accessToken, user) {
+  if (req.get('X-Attendance-Client') !== 'web') return res.json({ ok:true, data:{ accessToken, user }});
+  res.cookie('accessToken', accessToken, {
+    httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict', path: '/api/v1',
+  });
+  res.json({ ok:true, data:{ authenticated: true, user }});
+}
+
 exports.login = async (req, res, next) => {
   try {
     const { username, email, password } = req.body;
     if ((!username && !email) || !password) return res.status(400).json({ ok:false, error:{code:'VALIDATION_ERROR', message:'Username/email dan password wajib diisi'}});
     const { accessToken, refreshRaw, user } = await authService.login({ username, email, password });
     res.cookie('refreshToken', refreshRaw, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'Strict',
-      maxAge: 7*24*60*60*1000,
-      path: '/api/v1/auth',
+      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict',
+      ...(req.body.remember === false ? {} : { maxAge: 7*24*60*60*1000 }), path: '/api/v1/auth',
     });
-    // Also set broader path for refresh convenience
-    res.cookie('refreshToken', refreshRaw, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'Lax',
-      maxAge: 7*24*60*60*1000,
-      path: '/',
-    });
-    res.json({ ok:true, data:{ accessToken, user }});
+    sendSession(req, res, accessToken, user);
   } catch(e){ next(e); }
 };
 
 exports.refresh = async (req, res, next) => {
   try {
-    const raw = req.cookies.refreshToken || req.body.refreshToken;
+    const raw = req.cookies.refreshToken || req.body?.refreshToken;
     if (!raw) return res.status(401).json({ ok:false, error:{code:'NO_REFRESH', message:'Refresh token tidak ditemukan'}});
-    const { accessToken } = await authService.refresh(raw);
-    res.json({ ok:true, data:{ accessToken }});
+    const { accessToken, user } = await authService.refresh(raw);
+    sendSession(req, res, accessToken, user);
   } catch(e){ next(e); }
 };
 
 exports.logout = async (req, res, next) => {
   try {
     const raw = req.cookies.refreshToken;
-    await authService.logout(raw);
+    res.clearCookie('accessToken', { path: '/api/v1' });
     res.clearCookie('refreshToken', { path: '/api/v1/auth' });
     res.clearCookie('refreshToken', { path: '/' });
+    await authService.logout(raw);
     res.json({ ok:true, data:{ message:'Logout berhasil' }});
   } catch(e){ next(e); }
 };
