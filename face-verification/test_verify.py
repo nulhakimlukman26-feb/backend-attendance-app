@@ -1,55 +1,94 @@
 """Run with the verifier's Python environment after setup."""
+import base64
+import subprocess
+import sys
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
-import cv2
 import numpy as np
 
-from verify import RUNTIME, compare, follows_prompt, live_majority, live_score, nose_offset
+import verify
+from verify import compare
+
+SCRIPT = Path(__file__).resolve().parent / 'verify.py'
+MODELS_PRESENT = all((verify.RUNTIME / name).exists() for name in (
+    'face_detection_yunet_2023mar.onnx', 'face_recognition_sface_2021dec.onnx'))
 
 
-class LivenessTests(unittest.TestCase):
-    def test_turn_order_in_raw_camera_frames(self):
-        offsets = [0.01, 0.27, -0.24]
-        self.assertTrue(follows_prompt(offsets, 'LEFT'))
-        self.assertFalse(follows_prompt(offsets, 'RIGHT'))
-        self.assertTrue(follows_prompt([0, -0.21, 0.25], 'RIGHT'))
-        for invalid in ([0, 0, 0], [0.2, 0.4, -0.2], [0.1, 0.19, -0.3], [0, np.nan, -0.4]):
-            self.assertFalse(follows_prompt(invalid, 'LEFT'))
+def valid_template():
+    return np.ones(128, dtype='<f4').tobytes()
 
-    def test_flat_photo_tilt_scale_and_translation(self):
-        points = np.array([[0, 0], [60, 0], [30, 40]])
-        for angle in [-30, 0, 30]:
-            transform = cv2.getRotationMatrix2D((0, 0), angle, 1.5)
-            moved = points @ transform[:, :2].T + [120, 100]
-            self.assertAlmostEqual(nose_offset(np.r_[np.zeros(4), moved.ravel()]), 0)
-        self.assertTrue(np.isnan(nose_offset(np.zeros(10))))
 
-    def test_model_input_and_class(self):
-        net = Mock()
-        image = np.full((120, 160, 3), [80, 40, 200], dtype=np.uint8)
-        net.forward.return_value = np.array([[0, 5, -1]])
-        self.assertGreater(live_score(net, image, [0, 10, 80, 90]), 0.95)
-        blob = net.setInput.call_args.args[0]
-        self.assertEqual(blob.shape, (1, 3, 80, 80))
-        np.testing.assert_array_equal(blob[0, :, 0, 0], [80, 40, 200])
-
-    def test_passive_gate(self):
-        self.assertTrue(live_majority([0.9, 0.2, 0.8]))
-        self.assertFalse(live_majority([0.3, 0.9, 0.4]))
-        self.assertFalse(live_majority([0.9, 0.9, np.nan]))
+class SinglePhotoTests(unittest.TestCase):
+    def run_compare(self, template, *, faces=None, match_score=0.9, decoded=object()):
+        if faces is None:
+            faces = [Mock()]
+        feature = np.arange(128, dtype='<f4').reshape(1, 128)
+        detector = Mock()
+        detector.detect.return_value = (None, faces)
+        recognizer = Mock()
+        recognizer.feature.return_value = feature
+        recognizer.alignCrop.return_value = decoded
+        recognizer.match.return_value = match_score
+        with patch.object(verify.cv2.FaceDetectorYN, 'create', return_value=detector), \
+                patch.object(verify.cv2.FaceRecognizerSF, 'create', return_value=recognizer), \
+                patch.object(verify, 'decode_photo', return_value=decoded), \
+                patch.object(verify, 'find_faces', return_value=(decoded, faces)):
+            result = compare(template, b'selfie-bytes')
+        return result, recognizer, feature
 
     def test_invalid_reference_never_triggers_enrollment(self):
         for invalid in [np.zeros(128, dtype='<f4'), np.full(128, np.nan, dtype='<f4')]:
-            self.assertEqual(compare(invalid.tobytes(), [], 'LEFT'), 'INVALID_ENROLLMENT')
+            self.assertEqual(compare(invalid.tobytes(), b'selfie-bytes'), 'INVALID_ENROLLMENT')
+        self.assertEqual(compare(b'too-short', b'selfie-bytes'), 'INVALID_ENROLLMENT')
 
     def test_enrollment_rejects_invalid_capture(self):
-        self.assertEqual(compare(b'', [b'invalid'] * 3, 'LEFT'), 'INVALID_PHOTO')
+        result, _, _ = self.run_compare(b'', decoded=None)
+        self.assertEqual(result, 'INVALID_PHOTO')
 
-    def test_installed_model_inference(self):
-        net = cv2.dnn.readNetFromONNX(str(RUNTIME / 'minifasnet_v2.onnx'))
-        score = live_score(net, np.zeros((240, 320, 3), dtype=np.uint8), [80, 60, 100, 120])
-        self.assertLess(score, 0.5)
+    def test_enroll_yields_template_for_single_photo(self):
+        result, recognizer, feature = self.run_compare(b'')
+        self.assertTrue(result.startswith('ENROLL '))
+        encoded = base64.b64decode(result[len('ENROLL '):])
+        self.assertEqual(len(encoded), 512)
+        np.testing.assert_array_equal(np.frombuffer(encoded, dtype='<f4'), feature.ravel())
+        recognizer.match.assert_not_called()
+
+    def test_match_when_score_meets_threshold(self):
+        result, recognizer, _ = self.run_compare(valid_template(), match_score=0.9)
+        self.assertEqual(result, 'MATCH')
+        recognizer.match.assert_called_once()
+
+    def test_face_mismatch_when_score_below_threshold(self):
+        result, _, _ = self.run_compare(valid_template(), match_score=0.1)
+        self.assertEqual(result, 'FACE_MISMATCH')
+
+    def test_face_not_found(self):
+        result, _, _ = self.run_compare(valid_template(), faces=[])
+        self.assertEqual(result, 'FACE_NOT_FOUND')
+
+    def test_multiple_faces(self):
+        result, _, _ = self.run_compare(valid_template(), faces=[Mock(), Mock()])
+        self.assertEqual(result, 'MULTIPLE_FACES')
+
+    # Locks the JS<->PY contract in attendanceFaceVerification.js: argv is
+    # [templateSize, selfieSize] and stdin is template bytes followed by the
+    # single selfie. An undecodable selfie must yield INVALID_PHOTO without
+    # needing model inference to succeed (models are only loaded, as in a
+    # real setup.py install; nothing is downloaded).
+    @unittest.skipUnless(MODELS_PRESENT, 'face models not installed in .runtime (run setup.py)')
+    def test_worker_subprocess_argv_stdin_contract(self):
+        selfie = b'invalid-selfie-bytes'
+        for template in (b'', valid_template()):
+            result = subprocess.run(
+                [sys.executable, '-B', str(SCRIPT), str(len(template)), str(len(selfie))],
+                input=template + selfie,
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
+            self.assertEqual(result.stdout.decode('utf-8', 'replace').strip(), 'INVALID_PHOTO')
 
 
 if __name__ == '__main__':

@@ -838,17 +838,14 @@ const swaggerDefinition = {
     '/attendance/face-enrollment': {
       post: {
         tags: ['PhotoAttendance'], summary: 'Register the signed-in employee’s face for first-time photo attendance',
-        description: 'Only for a linked employee who needs enrollment. Request an ENROLL challenge and submit three live frames in order. The server stores a face template and replay digest. No GPS, attendance entry or photo storage.',
+        description: 'Only for a linked employee who needs enrollment. Submit a single frontal photo. The server stores a face template and replay digest. No GPS, attendance entry or photo storage.',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
           content: { 'multipart/form-data': { schema: {
-            type: 'object', required: ['challengeId', 'photo', 'turns'],
+            type: 'object', required: ['photo'],
             properties: {
-              challengeId: { type: 'string', format: 'uuid' },
-              photo: { type: 'string', format: 'binary', description: 'Forward-facing photo, at most 2 MB' },
-              turns: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'string', format: 'binary' },
-                description: 'Repeat twice, firstTurn followed by the opposite direction, at most 2 MB each.' },
+              photo: { type: 'string', format: 'binary', description: 'Single forward-facing photo, at most 2 MB' },
             },
           } } },
         },
@@ -856,11 +853,11 @@ const swaggerDefinition = {
           201: { description: 'Enrollment completed.', content: {
             'application/json': { example: { ok: true, data: { faceEnrollmentRequired: false } } },
           } },
-          400: { description: 'PHOTO_REQUIRED / LIVENESS_REQUIRED / INVALID_PHOTO' },
+          400: { description: 'PHOTO_REQUIRED / INVALID_PHOTO' },
           403: { description: 'ENROLLMENT_FORBIDDEN / FORBIDDEN' },
           409: { description: 'ENROLLMENT_CHANGED. Refresh the session state.' },
           413: { description: 'FILE_TOO_LARGE' },
-          422: { description: 'LIVENESS_EXPIRED / LIVENESS_MOTION / LIVENESS_FAILED / FACE_NOT_FOUND / MULTIPLE_FACES / FACE_MISMATCH / INVALID_PHOTO' },
+          422: { description: 'FACE_NOT_FOUND / MULTIPLE_FACES / INVALID_PHOTO' },
           429: { description: 'RATE_LIMIT (15/hour per user)' },
           503: { description: 'FACE_VERIFICATION_UNAVAILABLE' },
         },
@@ -883,7 +880,7 @@ const swaggerDefinition = {
     },
     '/attendance/face-enrollment/{employeeId}/{id}': {
       delete: {
-        tags: ['PhotoAttendance'], summary: 'Reset a specific enrollment and cancel challenges (ADMIN/HR)',
+        tags: ['PhotoAttendance'], summary: 'Reset a specific enrollment (ADMIN/HR)',
         description: 'Verify employee identity before resetting. Attendance history is preserved.',
         security: [{ bearerAuth: [] }],
         parameters: [
@@ -899,51 +896,19 @@ const swaggerDefinition = {
         },
       },
     },
-    '/attendance/liveness-challenge': {
-      post: {
-        tags: ['PhotoAttendance'], summary: 'Start a one-time camera challenge',
-        description: 'Bound to session, active company, employee, enrollment and type for 90 seconds. Only the employee’s linked account may register the first face. Use an unmirrored front-facing frame, then turn to the employee’s firstTurn side and then the opposite side. Only the preview should be mirrored.',
-        security: [{ bearerAuth: [] }],
-        requestBody: {
-          required: true,
-          content: { 'application/json': { schema: {
-            type: 'object', required: ['type'],
-            properties: {
-              type: { type: 'string', enum: ['ENROLL', 'CHECK_IN', 'CHECK_OUT'] },
-              employeeId: { type: 'string', description: 'Defaults to linked employee. Only ADMIN/HR may choose another employee.' },
-            },
-          } } },
-        },
-        responses: {
-          200: { description: 'Capture three frames for face-enrollment (ENROLL) or photo-checkin (CHECK_IN and CHECK_OUT).', content: {
-            'application/json': { example: { ok: true, data: {
-              challengeId: '45ecbd42-98f0-44cd-b9e1-64cdcaab61a4', firstTurn: 'LEFT', ttlSeconds: 90,
-            } } },
-          } },
-          400: { description: 'VALIDATION_ERROR' },
-          403: { description: 'ACCOUNT_NOT_LINKED / FORBIDDEN / ENROLLMENT_REQUIRED / ENROLLMENT_FORBIDDEN' },
-          404: { description: 'EMPLOYEE_NOT_FOUND' },
-          409: { description: 'ENROLLMENT_CHANGED. Employee already registered.' },
-          429: { description: 'RATE_LIMIT (60/hour per user)' },
-        },
-      },
-    },
     '/attendance/photo-checkin': {
       post: {
         tags: ['PhotoAttendance'], summary: 'Verify and record a selfie check-in or check-out with GPS',
-        description: 'Requires one-time enrollment before the first photo attendance. First POST /attendance/liveness-challenge with the intended attendance type. This endpoint cannot create or replace a face template. Both CHECK_IN and CHECK_OUT require three frames of one matching face, the requested turn order and local anti-spoof checks. Repeat the turns field twice in capture order. Start a new challenge after failure. Strict geofencing rejects submissions outside the configured radius. Other geofence warnings allow automatic approval after face verification. Rate limit 30/hour per user.',
+        description: 'Requires one-time enrollment before the first photo attendance. Submit a single selfie photo matched against the enrolled face template. This endpoint cannot create or replace a face template. Both CHECK_IN and CHECK_OUT require one photo of a matching face. Strict geofencing rejects submissions outside the configured radius. Other geofence warnings allow automatic approval after face verification. Rate limit 30/hour per user.',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
           content: {
             'multipart/form-data': {
               schema: {
-                type: 'object', required: ['challengeId', 'photo', 'turns', 'latitude', 'longitude'],
+                type: 'object', required: ['photo', 'latitude', 'longitude'],
                 properties: {
-                  challengeId: { type: 'string', format: 'uuid' },
-                  photo: { type: 'string', format: 'binary', description: 'Forward-facing selfie, JPG/PNG/WebP up to 2 MB' },
-                  turns: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'string', format: 'binary' },
-                    description: 'First turn then opposite turn. JPG/PNG/WebP up to 2 MB each. Processed in memory.' },
+                  photo: { type: 'string', format: 'binary', description: 'Single forward-facing selfie, JPG/PNG/WebP up to 2 MB' },
                   latitude: { type: 'number', example: -6.1754 },
                   longitude: { type: 'number', example: 106.8272 },
                   type: { type: 'string', enum: ['CHECK_IN', 'CHECK_OUT'] },
@@ -956,13 +921,13 @@ const swaggerDefinition = {
         },
         responses: {
           201: { description: 'Created → { checkin (APPROVED), integrated: true, created { period, record }, geofence { distanceMeters, insideGeofence, radiusMeters }, warnings }' },
-          400: { description: 'PHOTO_REQUIRED / LIVENESS_REQUIRED / INVALID_PHOTO / VALIDATION_ERROR' },
+          400: { description: 'PHOTO_REQUIRED / INVALID_PHOTO / VALIDATION_ERROR' },
           403: { description: 'ACCOUNT_NOT_LINKED / FORBIDDEN / ENROLLMENT_REQUIRED' },
-          409: { description: 'DUPLICATE_PENDING / ALREADY_CHECKED_IN / ENROLLMENT_CHANGED (request a fresh challenge)' },
-          413: { description: 'FILE_TOO_LARGE (2 MB per frame)' },
-          422: { description: 'LIVENESS_EXPIRED / LIVENESS_MOTION / LIVENESS_FAILED / LIVENESS_REPLAY / OUT_OF_GEOFENCE / INVALID_ENROLLMENT / INVALID_PHOTO / FACE_NOT_FOUND / MULTIPLE_FACES / FACE_MISMATCH' },
+          409: { description: 'DUPLICATE_PENDING / ALREADY_CHECKED_IN / ENROLLMENT_CHANGED' },
+          413: { description: 'FILE_TOO_LARGE (2 MB)' },
+          422: { description: 'PHOTO_REPLAY / OUT_OF_GEOFENCE / INVALID_ENROLLMENT / INVALID_PHOTO / FACE_NOT_FOUND / MULTIPLE_FACES / FACE_MISMATCH' },
           429: { description: 'RATE_LIMIT (30/hour)' },
-          503: { description: 'FACE_VERIFICATION_UNAVAILABLE. Retry shortly with a new challenge.' },
+          503: { description: 'FACE_VERIFICATION_UNAVAILABLE. Retry shortly.' },
         },
       },
     },

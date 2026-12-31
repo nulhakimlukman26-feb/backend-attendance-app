@@ -20,7 +20,6 @@ const personal = new Set([
   'GET /attendance/photo-checkins',
   'GET /attendance/photo-checkins/:id',
   'POST /attendance/photo-checkin',
-  'POST /attendance/liveness-challenge',
   'POST /attendance/face-enrollment',
   'GET /points/transactions',
   'GET /kpi/scores',

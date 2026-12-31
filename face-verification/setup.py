@@ -9,8 +9,6 @@ import venv
 
 RUNTIME = Path(__file__).resolve().parent / '.runtime'
 ZOO_REV = '48b10fa505aeb51fbd127fc60a5c660040e823b7'
-MINIFAS_URL = ('https://huggingface.co/garciafido/minifasnet-v2-anti-spoofing-onnx/resolve/'
-               'd29c87568ca9b5662da803b10f217c4db20b142b')
 MODELS = {
     'face_detection_yunet/face_detection_yunet_2023mar.onnx':
         '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4',
@@ -45,11 +43,6 @@ def main():
         'opencv-python-headless==4.13.0.92',
     ], check=True)
 
-    install_model(
-        'minifasnet_v2.onnx',
-        'd7b3cd9ba8a7ceb13baa8c4720902e27ca3112eff52f926c08804af6b6eecc7b',
-        f'{MINIFAS_URL}/minifasnet_v2.onnx', 'minifasnet_v2.LICENSE', f'{MINIFAS_URL}/LICENSE',
-    )
     for model, checksum in MODELS.items():
         directory, filename = model.split('/')
         install_model(

@@ -3,7 +3,7 @@ function validatePair(row) {
   if (attendanceDay(row).invalid) throw Object.assign(new Error('Jam pulang harus setelah jam masuk.'),{status:422,code:'INVALID_TIME_ORDER'});
 }
 const { z } = require('zod');
-const { randomUUID, randomInt, createHash } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { Op } = require('sequelize');
 const db = require('../../models');
 const { uploadToR2, getSignedR2Url, deleteFromR2 } = require('../../utils/r2Upload');
@@ -16,13 +16,11 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const DATE_RANGE_MESSAGE = 'Tanggal mulai harus sama dengan atau sebelum tanggal akhir';
 const FACE_ERRORS = {
-  LIVENESS_MOTION: 'Gerakan belum sesuai. Hadap lurus, lalu tolehkan wajah sedikit ke tiap sisi mengikuti gerakan wajah contoh. Jaga kamera tetap diam.',
-  LIVENESS_FAILED: 'Wajah belum terverifikasi. Gunakan kamera langsung di tempat terang tanpa pantulan, lalu coba lagi.',
   INVALID_ENROLLMENT: 'Data wajah absensi tidak dapat dibaca. Hubungi HR atau admin untuk pendaftaran ulang.',
   INVALID_PHOTO: 'Foto selfie tidak dapat dibaca. Ambil ulang foto Anda.',
   FACE_NOT_FOUND: 'Wajah tidak terdeteksi pada selfie. Ambil ulang foto dengan wajah menghadap kamera dan pencahayaan yang cukup.',
   MULTIPLE_FACES: 'Lebih dari satu wajah terdeteksi. Ambil ulang foto dengan hanya wajah Anda dalam bingkai.',
-  FACE_MISMATCH: 'Wajah tidak cocok dengan wajah terdaftar atau berubah saat pengambilan. Coba lagi atau hubungi HR.',
+  FACE_MISMATCH: 'Wajah tidak cocok dengan wajah terdaftar. Coba lagi atau hubungi HR.',
   FACE_VERIFICATION_UNAVAILABLE: 'Verifikasi wajah sedang tidak tersedia. Coba kirim absensi lagi dalam beberapa saat.',
 };
 
@@ -292,7 +290,7 @@ function duplicateResponse(res, existing, type, date) {
 
 function enrollmentChanged(res) {
   return res.status(409).json({ ok: false, error: {
-    code: 'ENROLLMENT_CHANGED', message: 'Pendaftaran wajah berubah. Ulangi verifikasi dengan sesi baru.',
+    code: 'ENROLLMENT_CHANGED', message: 'Pendaftaran wajah berubah. Coba lagi.',
   } });
 }
 
@@ -328,7 +326,6 @@ exports.resetEnrollment = async (req, res, next) => {
       });
       if (!employee) return false;
       const count = await db.FaceEnrollment.destroy({ where: { id, employeeId, companyId }, transaction });
-      if (count) await db.LivenessChallenge.destroy({ where: { employeeId, companyId }, transaction });
       return count === 1;
     });
     if (!removed) return enrollmentChanged(res);
@@ -336,70 +333,13 @@ exports.resetEnrollment = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
-exports.challengeSchema = z.object({
-  employeeId: z.string().min(1).max(255).optional(),
-  type: z.enum([...TYPES, 'ENROLL']),
-});
-
-exports.challenge = async (req, res, next) => {
-  try {
-    const employeeId = await resolveSubmitEmployee(req, res);
-    if (!employeeId) return;
-    const companyId = req.user.companyId;
-    const employee = await db.Employee.findByPk(employeeId, { attributes: ['companyId'] });
-    if (!employee || employee.companyId !== companyId) {
-      return res.status(404).json({ ok: false, error: { code: 'EMPLOYEE_NOT_FOUND', message: 'Data karyawan tidak ditemukan.' } });
-    }
-    const enrollment = await db.FaceEnrollment.findOne({ where: { employeeId, companyId }, attributes: ['id'] });
-    if (req.body.type === 'ENROLL') {
-      if (req.user.employeeId !== employeeId) return enrollmentForbidden(res);
-      if (enrollment) return enrollmentChanged(res);
-    } else if (!enrollment) {
-      return enrollmentRequired(res);
-    }
-    await db.LivenessChallenge.destroy({ where: { companyId, expiresAt: { [Op.lte]: new Date() } } });
-    const id = randomUUID();
-    const firstTurn = randomInt(2) ? 'LEFT' : 'RIGHT';
-    const ttlSeconds = 90;
-    await db.LivenessChallenge.create({
-      id, sessionId: req.sessionId, companyId, employeeId, type: req.body.type,
-      enrollmentId: enrollment?.id ?? null, firstTurn, expiresAt: new Date(Date.now() + ttlSeconds * 1000),
-    });
-    res.json({ ok: true, data: { challengeId: id, firstTurn, ttlSeconds } });
-  } catch (err) {
-    next(err);
-  }
-};
-
-// Delete before inference. Only the winning request may use this challenge, even across API replicas.
-async function consumeChallenge(req, employeeId, type) {
-  const where = {
-    id: req.body.challengeId, sessionId: req.sessionId, companyId: req.user.companyId, employeeId, type,
-  };
-  const challenge = await db.LivenessChallenge.findOne({ where });
-  if (!challenge) return null;
-  const consumed = await db.LivenessChallenge.destroy({
-    where: { ...where, expiresAt: { [Op.gt]: new Date() } },
-  });
-  return consumed === 1 ? challenge : null;
-}
-
 function captureFiles(req) {
   const photo = req.files?.photo?.[0];
-  const turns = req.files?.turns;
   const invalid = (code, message) => { throw Object.assign(new Error(message), { status: 400, code }); };
   if (!photo) invalid('PHOTO_REQUIRED', 'Foto selfie wajib diunggah (field photo)');
-  if (turns?.length !== 2 || !z.string().uuid().safeParse(req.body.challengeId).success)
-    invalid('LIVENESS_REQUIRED', 'Verifikasi gerakan wajah wajib dilakukan. Buka kamera dan coba lagi.');
-  if (![photo, ...turns].every(file => photoMagicOk(file.buffer, file.mimetype)))
+  if (!photoMagicOk(photo.buffer, photo.mimetype))
     invalid('INVALID_PHOTO', 'File foto tidak valid/rusak');
-  return { photo, turns: turns.map(file => file.buffer) };
-}
-
-function expiredChallenge(res) {
-  return res.status(422).json({ ok: false, error: {
-    code: 'LIVENESS_EXPIRED', message: 'Sesi verifikasi sudah berakhir atau tidak sesuai. Ulangi dari kamera.',
-  } });
+  return { photo };
 }
 
 function faceError(res, result) {
@@ -414,10 +354,8 @@ exports.enroll = async (req, res, next) => {
     const { employeeId, companyId, sub } = req.user;
     if (!employeeId || (req.body.employeeId != null && req.body.employeeId !== employeeId) ||
         (req.body.companyId != null && req.body.companyId !== companyId)) return enrollmentForbidden(res);
-    const { photo, turns } = captureFiles(req);
-    const challenge = await consumeChallenge(req, employeeId, 'ENROLL');
-    if (!challenge || challenge.enrollmentId) return expiredChallenge(res);
-    const face = await faceVerification.verifyAttendanceFace(null, photo.buffer, turns, challenge.firstTurn);
+    const { photo } = captureFiles(req);
+    const face = await faceVerification.verifyAttendanceFace(null, photo.buffer);
     if (face.code !== 'ENROLL') return faceError(res, face.code);
 
     const saved = await db.sequelize.transaction(async transaction => {
@@ -441,7 +379,7 @@ exports.enroll = async (req, res, next) => {
 
 exports.checkin = async (req, res, next) => {
   try {
-    const { photo, turns } = captureFiles(req);
+    const { photo } = captureFiles(req);
     if (req.body.enroll != null) {
       return res.status(400).json({ ok: false, error: {
         code: 'VALIDATION_ERROR', message: 'Gunakan langkah pendaftaran wajah sebelum mengirim absensi foto.',
@@ -517,12 +455,7 @@ exports.checkin = async (req, res, next) => {
     }
 
     const time = jakartaTime();
-    const challenge = await consumeChallenge(req, employeeId, type);
-    if (!challenge) return expiredChallenge(res);
-    if (enrollment.id !== challenge.enrollmentId) return enrollmentChanged(res);
-    const face = await faceVerification.verifyAttendanceFace(
-      enrollment.sfaceTemplate, photo.buffer, turns, challenge.firstTurn,
-    );
+    const face = await faceVerification.verifyAttendanceFace(enrollment.sfaceTemplate, photo.buffer);
     if (face.code !== 'MATCH') return faceError(res, face.code);
 
     const selfieDigest = createHash('sha256').update(photo.buffer).digest('hex');
@@ -538,7 +471,7 @@ exports.checkin = async (req, res, next) => {
         });
         if (!current || current.companyId !== companyId) return { enrollmentChanged: true };
         const active = await db.FaceEnrollment.findOne({ where: enrollmentWhere, attributes: ['id'], transaction });
-        if ((active?.id ?? null) !== challenge.enrollmentId) return { enrollmentChanged: true };
+        if ((active?.id ?? null) !== enrollment.id) return { enrollmentChanged: true };
         const duplicate = await db.PhotoAttendance.findOne({ where, transaction });
         if (duplicate) return { duplicate };
 
@@ -565,7 +498,7 @@ exports.checkin = async (req, res, next) => {
           status: 'APPROVED',
           submittedBy: req.user.sub,
           verifiedAt: new Date(),
-          verifyNote: 'Gerakan terverifikasi dan wajah cocok dengan wajah terdaftar',
+          verifyNote: 'Wajah cocok dengan wajah terdaftar',
           note: req.body.note ? String(req.body.note).slice(0, 255) : null,
         }, { transaction });
         const integration = await applyPhotoToAttendance(checkin, req.user.sub, transaction);
@@ -581,7 +514,7 @@ exports.checkin = async (req, res, next) => {
     if (result.duplicate) return duplicateResponse(res, result.duplicate, type, date);
     if (result.replay) {
       return res.status(422).json({ ok: false, error: {
-        code: 'LIVENESS_REPLAY', message: 'Foto ini sudah pernah digunakan. Ambil foto baru dengan kamera.',
+        code: 'PHOTO_REPLAY', message: 'Foto ini sudah pernah digunakan. Ambil foto baru dengan kamera.',
       } });
     }
     if (result.enrollmentChanged) return enrollmentChanged(res);

@@ -3,7 +3,7 @@ const multer = require('multer');
 // Image-only upload for photo attendance (selfie check-in/out).
 const photoUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 2 * 1024 * 1024, files: 3, fields: 10, fieldSize: 4096 },
+  limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 10, fieldSize: 4096 },
   fileFilter: (req, file, cb) => {
     const allowedMime = ['image/jpeg', 'image/png', 'image/webp'];
     const name = (file.originalname || '').toLowerCase();

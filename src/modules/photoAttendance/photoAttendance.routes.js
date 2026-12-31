@@ -18,10 +18,8 @@ const attendanceLimiter = (max) => rateLimit({
 
 router.get('/face-enrollment/:employeeId', authenticate, authorize('ADMIN', 'HR'), ctrl.enrollmentStatus);
 router.delete('/face-enrollment/:employeeId/:id', authenticate, authorize('ADMIN', 'HR'), ctrl.resetEnrollment);
-router.post('/liveness-challenge', authenticate, attendanceLimiter(60), validate(ctrl.challengeSchema), ctrl.challenge);
 const captureUpload = photoUpload.fields([
   { name: 'photo', maxCount: 1 },
-  { name: 'turns', maxCount: 2 },
 ]);
 router.post('/face-enrollment', authenticate, attendanceLimiter(15), captureUpload, ctrl.enroll);
 router.post('/photo-checkin', authenticate, attendanceLimiter(30), captureUpload, ctrl.checkin);
