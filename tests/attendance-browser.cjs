@@ -40,6 +40,13 @@ withPayrollDb(async ({ db, companyId, employeeId, periodKey }) => {
   await new Promise((resolve) => server.once('listening', resolve));
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.cameraRequests = 0;
+    navigator.mediaDevices.getUserMedia = () => {
+      window.cameraRequests++;
+      return new Promise(() => {});
+    };
+  });
   await page.clock.setFixedTime(new Date('2026-12-29T12:00:00+07:00'));
   page.setDefaultTimeout(6500);
   const errors = [];
@@ -60,20 +67,6 @@ withPayrollDb(async ({ db, companyId, employeeId, periodKey }) => {
     await page.fill('#login-password', 'synthetic-pass');
     await page.locator('form button[type=submit]').click();
     await page.waitForURL('**/' + target + '#*');
-    if (name === 'worker') {
-      const dialog = page.getByRole('dialog', { name: 'Daftarkan wajah Anda' });
-      await dialog.waitFor();
-      await page.keyboard.press('Escape');
-      assert(await dialog.isVisible());
-      assert.equal(await page.locator('.app-header').count(), 0);
-      await page.reload();
-      await dialog.waitFor();
-      // Simulate successful registration in another tab for the navigation smoke.
-      await db.FaceEnrollment.create({
-        employeeId, companyId, enrolledBy: 'STAFF', sfaceTemplate: Buffer.alloc(512, 1),
-      });
-      await page.reload();
-    }
     await page.waitForSelector('.app-header');
   };
   const visit = async (name) => {
@@ -141,6 +134,12 @@ withPayrollDb(async ({ db, companyId, employeeId, periodKey }) => {
     await page.waitForSelector('#login-username');
     await login('worker', 'staff');
     await page.getByText('Dashboard Saya', { exact: true }).first().waitFor();
+    const enrollment = page.getByRole('dialog', { name: 'Daftarkan wajah Anda' });
+    assert.equal(await enrollment.count(), 0);
+    assert.equal(await page.evaluate(() => window.cameraRequests), 0);
+    await page.reload();
+    await page.waitForSelector('.app-header');
+    assert.equal(await enrollment.count(), 0);
     await page
       .getByText(/Perlu verifikasi/)
       .first()
@@ -153,6 +152,33 @@ withPayrollDb(async ({ db, companyId, employeeId, periodKey }) => {
       'regulations',
     ])
       await visit(key);
+    await visit('selfAttendance');
+    const attendanceCamera = page.getByRole('button', { name: 'Buka Kamera · Masuk' });
+    assert.equal(await enrollment.count(), 0);
+    await attendanceCamera.click();
+    await enrollment.waitFor();
+    assert.equal(await page.evaluate(() => window.cameraRequests), 0);
+    await enrollment.getByRole('button', { name: 'Nanti', exact: true }).click();
+    await enrollment.waitFor({ state: 'detached' });
+    assert(await page.locator('.app-header').isVisible());
+    await attendanceCamera.click();
+    await enrollment.waitFor();
+    await page.keyboard.press('Escape');
+    await enrollment.waitFor({ state: 'detached' });
+    // Simulate a persisted reference saved in another tab.
+    await db.FaceEnrollment.create({
+      employeeId, companyId, enrolledBy: 'STAFF', sfaceTemplate: Buffer.alloc(512, 1),
+    });
+    await attendanceCamera.click();
+    await page.locator('.attendance-camera').waitFor();
+    assert.equal(await enrollment.count(), 0);
+    await page.waitForFunction(() => window.cameraRequests === 1);
+    await page.locator('.attendance-camera').getByRole('button', { name: 'Batal' }).click();
+    await page.getByRole('button', { name: 'Keluar dari akun' }).click();
+    await page.waitForSelector('#login-username');
+    await login('worker', 'staff');
+    assert.equal(await enrollment.count(), 0);
+    assert.equal(await page.evaluate(() => window.cameraRequests), 0);
     assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)), []);
     assert(!(await page.evaluate(() => document.cookie.includes('Token'))));
     assert.deepEqual(errors, []);

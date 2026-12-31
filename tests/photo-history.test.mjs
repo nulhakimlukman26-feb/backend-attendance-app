@@ -181,21 +181,29 @@ describe('photo attendance face verification', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('holds a face match outside the radius without integrating it', async () => {
+  it('rejects attendance outside the radius in strict mode', async () => {
     stubSubmission();
-    db.AppSetting.findOne.mockResolvedValue({attendanceGeofencingEnabled:true, officeLatitude:-6,officeLongitude:106,attendanceRadius:50});
-    vi.spyOn(faceVerification,'verifyAttendanceFace').mockResolvedValue({ code: 'MATCH' });
-    vi.spyOn(db.sequelize,'transaction').mockImplementation(callback => callback({LOCK:{UPDATE:'UPDATE'}}));
-    vi.spyOn(db.PhotoAttendance,'create').mockImplementation(async values=>row(values));
-    const integrate = vi.spyOn(db.AttendancePeriod,'findOrCreate');
+    db.AppSetting.findOne.mockResolvedValue({
+      attendanceGeofencingEnabled: true, attendanceStrictMode: true, officeLatitude: -6, officeLongitude: 106, attendanceRadius: 50,
+    });
+    const verify = vi.spyOn(faceVerification, 'verifyAttendanceFace');
+    const transaction = vi.spyOn(db.sequelize, 'transaction');
     const response = await submit('CHECK_IN');
-    expect(response.body.data).toMatchObject({integrated:false,checkin:{status:'PENDING', verifiedAt:null}});
-    expect(integrate).not.toHaveBeenCalled();
+    expect(response.status).toBe(422);
+    expect(response.body.error.code).toBe('OUT_OF_GEOFENCE');
+    expect(verify).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
-  it.each([['CHECK_IN', 'checkIn'], ['CHECK_OUT', 'checkOut']])('records a verified %s', async (type, field) => {
+  it.each([
+    ['CHECK_IN', 'checkIn', { attendanceGeofencingEnabled: false }, null, null],
+    ['CHECK_OUT', 'checkOut', { attendanceGeofencingEnabled: true, officeLatitude: 0, officeLongitude: 0 }, true, null],
+    ['CHECK_IN', 'checkIn', { attendanceGeofencingEnabled: true, officeLatitude: -6, officeLongitude: 106 }, false, 'Di luar radius kantor'],
+    ['CHECK_OUT', 'checkOut', { attendanceGeofencingEnabled: true }, null, 'Lokasi kantor belum dikonfigurasi'],
+  ])('approves verified %s, saves %s, and records geofence settings %j', async (type, field, settings, insideGeofence, locationWarning) => {
     const { submissions, employeeLookup } = stubSubmission();
     employeeLookup.mockResolvedValueOnce(employee).mockResolvedValueOnce({ ...employee, photo: null });
+    db.AppSetting.findOne.mockResolvedValue(settings);
     const verify = vi.spyOn(faceVerification, 'verifyAttendanceFace').mockResolvedValue({ code: 'MATCH' });
     const transaction = { LOCK: { UPDATE: 'UPDATE' } };
     vi.spyOn(db.sequelize, 'transaction').mockImplementation(callback => callback(transaction));
@@ -206,10 +214,15 @@ describe('photo attendance face verification', () => {
 
     const response = await submit(type);
     expect(response.status).toBe(201);
-    expect(response.body.data).toMatchObject({ integrated: true, checkin: { type, status: 'APPROVED' } });
+    expect(response.body.data).toMatchObject({ integrated: true, checkin: { type, status: 'APPROVED', insideGeofence } });
+    if (locationWarning) {
+      expect(response.body.data.warnings).toContainEqual(expect.stringContaining(locationWarning));
+    }
     expect(verify).toHaveBeenCalledWith(enrollment.sfaceTemplate, selfie, [selfie, selfie], 'RIGHT');
     expect(submissions).toHaveBeenLastCalledWith(expect.objectContaining({ transaction }));
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ employeeId: employee.id, status: 'APPROVED', type }), { transaction });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      employeeId: employee.id, status: 'APPROVED', type, verifiedAt: expect.any(Date),
+    }), { transaction });
     expect(attendance[field]).toMatch(/^\d{2}:\d{2}$/);
     expect(attendance.save).toHaveBeenCalledWith({ transaction });
   });

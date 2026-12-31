@@ -377,7 +377,7 @@ const swaggerDefinition = {
       get: {
         tags: ['Auth'], summary: 'Current user',
         security: [{ bearerAuth: [] }],
-        responses: { 200: { description: 'Returns user and faceEnrollmentRequired. Show the mandatory registration dialog before loading the dashboard when true.', content: {
+        responses: { 200: { description: 'Returns user and faceEnrollmentRequired. When true, prompt for one-time registration when the employee starts photo attendance.', content: {
           'application/json': { example: { ok: true, data: {
             user: { id: 'user-1', employeeId: 'EMP-2', role: 'STAFF' }, faceEnrollmentRequired: true,
           } } },
@@ -837,7 +837,7 @@ const swaggerDefinition = {
     // ── Photo attendance (selfie verification + GPS) ────
     '/attendance/face-enrollment': {
       post: {
-        tags: ['PhotoAttendance'], summary: 'Register the signed-in employee’s permanent face reference after login',
+        tags: ['PhotoAttendance'], summary: 'Register the signed-in employee’s face for first-time photo attendance',
         description: 'Only for a linked employee who needs enrollment. Request an ENROLL challenge and submit three live frames in order. The server stores a face template and replay digest. No GPS, attendance entry or photo storage.',
         security: [{ bearerAuth: [] }],
         requestBody: {
@@ -891,7 +891,7 @@ const swaggerDefinition = {
           { in: 'path', name: 'id', required: true, schema: { type: 'string', format: 'uuid' } },
         ],
         responses: {
-          200: { description: 'The employee must enroll after login or session restoration.', content: {
+          200: { description: 'The employee must enroll the next time they start photo attendance.', content: {
             'application/json': { example: { ok: true, data: { enrollment: null } } },
           } },
           403: { description: 'FORBIDDEN' },
@@ -931,7 +931,7 @@ const swaggerDefinition = {
     '/attendance/photo-checkin': {
       post: {
         tags: ['PhotoAttendance'], summary: 'Verify and record a selfie check-in or check-out with GPS',
-        description: 'Requires prior enrollment after login. First POST /attendance/liveness-challenge with the intended attendance type. This endpoint cannot create or replace a face template. Both CHECK_IN and CHECK_OUT require three frames of one matching face, the requested turn order and local anti-spoof checks. Repeat the turns field twice in capture order. Start a new challenge after failure. Existing geofence and employee restrictions apply. Rate limit 30/hour per user.',
+        description: 'Requires one-time enrollment before the first photo attendance. First POST /attendance/liveness-challenge with the intended attendance type. This endpoint cannot create or replace a face template. Both CHECK_IN and CHECK_OUT require three frames of one matching face, the requested turn order and local anti-spoof checks. Repeat the turns field twice in capture order. Start a new challenge after failure. Strict geofencing rejects submissions outside the configured radius. Other geofence warnings allow automatic approval after face verification. Rate limit 30/hour per user.',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -955,7 +955,7 @@ const swaggerDefinition = {
           },
         },
         responses: {
-          201: { description: 'Created → { checkin (APPROVED and integrated, or PENDING for location review), integrated, created { period, record }, geofence { distanceMeters, insideGeofence, radiusMeters }, warnings }' },
+          201: { description: 'Created → { checkin (APPROVED), integrated: true, created { period, record }, geofence { distanceMeters, insideGeofence, radiusMeters }, warnings }' },
           400: { description: 'PHOTO_REQUIRED / LIVENESS_REQUIRED / INVALID_PHOTO / VALIDATION_ERROR' },
           403: { description: 'ACCOUNT_NOT_LINKED / FORBIDDEN / ENROLLMENT_REQUIRED' },
           409: { description: 'DUPLICATE_PENDING / ALREADY_CHECKED_IN / ENROLLMENT_CHANGED (request a fresh challenge)' },

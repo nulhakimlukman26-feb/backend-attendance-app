@@ -298,7 +298,7 @@ function enrollmentChanged(res) {
 
 function enrollmentRequired(res) {
   return res.status(403).json({ ok: false, error: {
-    code: 'ENROLLMENT_REQUIRED', message: 'Selesaikan pendaftaran wajah setelah masuk sebelum melakukan absensi.',
+    code: 'ENROLLMENT_REQUIRED', message: 'Daftarkan wajah Anda satu kali sebelum menggunakan absensi foto.',
   } });
 }
 
@@ -408,7 +408,7 @@ function faceError(res, result) {
     .json({ ok: false, error: { code, message: FACE_ERRORS[code] } });
 }
 
-// Login enrollment never writes an attendance row or sends a capture to object storage.
+// Enrollment stores the face reference for future photo attendance.
 exports.enroll = async (req, res, next) => {
   try {
     const { employeeId, companyId, sub } = req.user;
@@ -444,7 +444,7 @@ exports.checkin = async (req, res, next) => {
     const { photo, turns } = captureFiles(req);
     if (req.body.enroll != null) {
       return res.status(400).json({ ok: false, error: {
-        code: 'VALIDATION_ERROR', message: 'Pendaftaran wajah hanya tersedia setelah masuk.',
+        code: 'VALIDATION_ERROR', message: 'Gunakan langkah pendaftaran wajah sebelum mengirim absensi foto.',
       } });
     }
 
@@ -511,11 +511,11 @@ exports.checkin = async (req, res, next) => {
           },
         });
       }
+      if (!insideGeofence) warnings.push(`Di luar radius kantor (${distanceMeters}m > ${radius}m).`);
     } else if (enabled && !officeSet) {
-      warnings.push('Lokasi kantor belum dikonfigurasi. Menunggu verifikasi.');
+      warnings.push('Lokasi kantor belum dikonfigurasi.');
     }
 
-    const pending = enabled && insideGeofence !== true;
     const time = jakartaTime();
     const challenge = await consumeChallenge(req, employeeId, type);
     if (!challenge) return expiredChallenge(res);
@@ -562,13 +562,13 @@ exports.checkin = async (req, res, next) => {
           longitude,
           distanceMeters,
           insideGeofence,
-          status: pending ? 'PENDING' : 'APPROVED',
+          status: 'APPROVED',
           submittedBy: req.user.sub,
-          verifiedAt: pending ? null : new Date(),
-          verifyNote: pending ? null : 'Gerakan terverifikasi dan wajah cocok dengan wajah terdaftar',
+          verifiedAt: new Date(),
+          verifyNote: 'Gerakan terverifikasi dan wajah cocok dengan wajah terdaftar',
           note: req.body.note ? String(req.body.note).slice(0, 255) : null,
         }, { transaction });
-        const integration = pending ? {} : await applyPhotoToAttendance(checkin, req.user.sub, transaction);
+        const integration = await applyPhotoToAttendance(checkin, req.user.sub, transaction);
         readyToCommit = true;
         return { checkin, integration };
       });
@@ -591,7 +591,7 @@ exports.checkin = async (req, res, next) => {
       ok: true,
       data: {
         checkin: await serializeCheckin(checkin),
-        integrated: !pending,
+        integrated: true,
         created: { period: !!integration.createdPeriod, record: !!integration.createdRecord },
         geofence: {
           distanceMeters,

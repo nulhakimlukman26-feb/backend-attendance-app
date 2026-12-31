@@ -19,7 +19,7 @@ it.skipIf(!process.env.SUA_TEST_PORT)('enforces one-time photo challenges across
       .set('Authorization', 'Bearer ' + token(role));
     const reset = (role, id) => api.delete('/api/v1/attendance/face-enrollment/' + employeeId + '/' + id)
       .set('Authorization', 'Bearer ' + token(role));
-    await db.AppSetting.update({ attendanceGeofencingEnabled: false }, { where: { companyId } });
+    await db.AppSetting.update({ attendanceGeofencingEnabled: true }, { where: { companyId } });
     const post = (route, role = 'STAFF') => api.post('/api/v1/attendance/' + route)
       .set('Authorization', 'Bearer ' + token(role));
     const me = async (role = 'STAFF') => (await api.get('/api/v1/auth/me')
@@ -83,6 +83,10 @@ it.skipIf(!process.env.SUA_TEST_PORT)('enforces one-time photo challenges across
       verifier.mockResolvedValue({ code: 'MATCH' });
       expect((await submit(await issue('CHECK_IN'), 'CHECK_IN', frame)).body.error.code).toBe('LIVENESS_REPLAY');
       const accepted = await submit(await issue('CHECK_IN')).expect(201);
+      expect(accepted.body.data).toMatchObject({ integrated: true, checkin: { status: 'APPROVED', insideGeofence: null } });
+      const savedCheckin = await db.PhotoAttendance.findByPk(accepted.body.data.checkin.id);
+      expect(savedCheckin.status).toBe('APPROVED');
+      expect((await db.AttendanceRecord.findOne({ where: { employeeId, date: savedCheckin.date } })).checkIn).toBe(savedCheckin.time);
       expect(accepted.body.data.checkin).not.toHaveProperty('selfieDigest');
       expect(accepted.body.data).not.toHaveProperty('enrolledNow');
       expect((await submit(await issue('CHECK_OUT'), 'CHECK_OUT')).body.error.code).toBe('LIVENESS_REPLAY');
